@@ -13,6 +13,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useManagement } from '../../context/ManagementContext';
 import { Logo } from '../brand/Logo';
+import { getAuthorizedSidebarStructure } from '../../utils/permissions';
 
 interface WelcomeViewProps {
   onSelectTab: (tabId: string) => void;
@@ -52,7 +53,19 @@ const getMainTabIcon = (tabId: string) => {
 
 export const WelcomeView: React.FC<WelcomeViewProps> = ({ onSelectTab }) => {
   const { user } = useAuth();
-  const { sidebarStructure } = useManagement();
+  const { sidebarStructure, users, profiles } = useManagement();
+  const authorizedSidebar = getAuthorizedSidebarStructure(
+    user,
+    users,
+    profiles,
+    sidebarStructure
+  );
+  const gridColsClass =
+    authorizedSidebar.length === 1
+      ? 'grid-cols-1'
+      : authorizedSidebar.length === 2
+      ? 'grid-cols-1 md:grid-cols-2'
+      : 'grid-cols-1 md:grid-cols-3';
 
   return (
     <div className="min-h-[calc(100vh-9rem)] flex flex-col justify-center py-6 text-left">
@@ -99,33 +112,39 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onSelectTab }) => {
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-100">
-            {sidebarStructure.map((mainTab) => (
-              <div key={mainTab.id} className="p-6 space-y-4">
-                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  {getMainTabIcon(mainTab.id)}
-                  <span>{mainTab.name}</span>
-                </div>
+          {authorizedSidebar.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">
+              Nenhuma aba foi liberada para o seu perfil de acesso. Entre em contato com o administrador.
+            </div>
+          ) : (
+            <div className={`grid ${gridColsClass} divide-y md:divide-y-0 md:divide-x divide-slate-100`}>
+              {authorizedSidebar.map((mainTab) => (
+                <div key={mainTab.id} className="p-6 space-y-4">
+                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    {getMainTabIcon(mainTab.id)}
+                    <span>{mainTab.name}</span>
+                  </div>
 
-                <div className="space-y-1.5">
-                  {mainTab.subTabs.map((subTab) => (
-                    <button
-                      key={subTab.id}
-                      type="button"
-                      onClick={() => onSelectTab(subTab.id)}
-                      className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-slate-700 hover:text-slate-950 hover:bg-amber-50/70 transition-colors group"
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0 truncate">
-                        {getSubTabIcon(subTab.id)}
-                        <span className="truncate">{subTab.name}</span>
-                      </span>
-                      <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-amber-600 group-hover:translate-x-0.5 transition-all shrink-0" />
-                    </button>
-                  ))}
+                  <div className="space-y-1.5">
+                    {mainTab.subTabs.map((subTab) => (
+                      <button
+                        key={subTab.id}
+                        type="button"
+                        onClick={() => onSelectTab(subTab.id)}
+                        className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-slate-700 hover:text-slate-950 hover:bg-amber-50/70 transition-colors group"
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0 truncate">
+                          {getSubTabIcon(subTab.id)}
+                          <span className="truncate">{subTab.name}</span>
+                        </span>
+                        <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-amber-600 group-hover:translate-x-0.5 transition-all shrink-0" />
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       </div>
     </div>

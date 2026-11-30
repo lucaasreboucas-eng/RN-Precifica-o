@@ -15,7 +15,9 @@ import {
   BarChart3,
 } from 'lucide-react';
 import { Logo } from '../brand/Logo';
+import { useAuth } from '../../context/AuthContext';
 import { useManagement } from '../../context/ManagementContext';
+import { getAuthorizedSidebarStructure } from '../../utils/permissions';
 
 export interface SidebarProps {
   isOpen: boolean;
@@ -59,7 +61,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isCollapsed = false,
   onToggleCollapse,
 }) => {
-  const { sidebarStructure } = useManagement();
+  const { user } = useAuth();
+  const { sidebarStructure, users, profiles } = useManagement();
+  const authorizedSidebar = getAuthorizedSidebarStructure(
+    user,
+    users,
+    profiles,
+    sidebarStructure
+  );
 
   // Track open/collapsed state for each main tab
   const [openTabs, setOpenTabs] = useState<Record<string, boolean>>({
@@ -132,7 +141,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Navigation area */}
         <div className="flex-1 overflow-y-auto px-3 py-6 space-y-2">
-          {sidebarStructure.map((mainTab) => {
+          {authorizedSidebar.map((mainTab) => {
             const hasSubTabs = mainTab.subTabs && mainTab.subTabs.length > 0;
             const isMainOpen = openTabs[mainTab.id] ?? true;
             const isDirectActive = activeTab === mainTab.id;

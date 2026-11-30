@@ -139,6 +139,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             email: 'adm@rnprecificacao.com.br',
             fullName: 'Administrador Geral',
             role: 'Administrador Geral',
+            profileId: 'perfil-admin',
+            isSystem: true,
             createdAt: new Date().toISOString(),
           };
           sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(masterAdminUser));
@@ -178,7 +180,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           // continue to Supabase or local fallback if server request fails
         }
 
-        const resolveLocalProfileName = (profileId?: string): string | undefined => {
+        const resolveLocalProfile = (
+          profileId?: string
+        ): { name?: string; permissions?: string[]; isSystem?: boolean } | undefined => {
           if (!profileId) return undefined;
           try {
             const rawProfiles = localStorage.getItem('rn_precificacao_profiles_prod_v1');
@@ -186,11 +190,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               const parsedProfiles = JSON.parse(rawProfiles);
               if (Array.isArray(parsedProfiles)) {
                 const matched = parsedProfiles.find((p: any) => p && p.id === profileId);
-                if (matched?.name) return matched.name;
+                if (matched) {
+                  return {
+                    name: matched.name,
+                    permissions: Array.isArray(matched.permissions) ? matched.permissions : [],
+                    isSystem: Boolean(matched.isSystem || matched.id === 'perfil-admin'),
+                  };
+                }
               }
             }
           } catch {}
-          return profileId === 'perfil-admin' ? 'Administrador Geral' : undefined;
+          return profileId === 'perfil-admin'
+            ? { name: 'Administrador Geral', isSystem: true }
+            : undefined;
         };
 
         // 3. Check Supabase managed_users table if configured
@@ -214,15 +226,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
 
             if (managedUser.password && managedUser.password === password) {
-              let resolvedRole = resolveLocalProfileName(managedUser.profile_id);
-              if (!resolvedRole && managedUser.profile_id) {
+              let resolvedProfile = resolveLocalProfile(managedUser.profile_id);
+              if (managedUser.profile_id) {
                 try {
                   const { data: profData } = await client
                     .from('profiles')
-                    .select('name')
+                    .select('name, permissions, is_system')
                     .eq('id', managedUser.profile_id)
                     .maybeSingle();
-                  if (profData?.name) resolvedRole = profData.name;
+                  if (profData) {
+                    resolvedProfile = {
+                      name: profData.name,
+                      permissions: Array.isArray(profData.permissions) ? profData.permissions : [],
+                      isSystem: Boolean(profData.is_system || managedUser.profile_id === 'perfil-admin'),
+                    };
+                  }
                 } catch {}
               }
 
@@ -230,7 +248,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 id: managedUser.id,
                 email: managedUser.email,
                 fullName: managedUser.name,
-                role: resolvedRole || 'Administrador Geral',
+                role: resolvedProfile?.name || 'Usuário',
+                profileId: managedUser.profile_id,
+                permissions: resolvedProfile?.permissions ?? [],
+                isSystem: Boolean(resolvedProfile?.isSystem || managedUser.profile_id === 'perfil-admin'),
                 createdAt: managedUser.created_at || new Date().toISOString(),
               };
               sessionStorage.setItem(
@@ -265,14 +286,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 };
               }
               if (matchedLocalUser.password && matchedLocalUser.password === password) {
-                const resolvedRole =
-                  resolveLocalProfileName(matchedLocalUser.profileId) || 'Usuário';
+                const resolvedProfile = resolveLocalProfile(matchedLocalUser.profileId);
 
                 const localUserData: UserProfile = {
                   id: matchedLocalUser.id,
                   email: String(matchedLocalUser.email || '').trim(),
                   fullName: matchedLocalUser.name,
-                  role: resolvedRole,
+                  role: resolvedProfile?.name || 'Usuário',
+                  profileId: matchedLocalUser.profileId,
+                  permissions: resolvedProfile?.permissions ?? [],
+                  isSystem: Boolean(resolvedProfile?.isSystem || matchedLocalUser.profileId === 'perfil-admin'),
                   createdAt: matchedLocalUser.createdAt || new Date().toISOString(),
                 };
                 sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(localUserData));

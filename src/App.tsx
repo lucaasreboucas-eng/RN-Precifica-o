@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { ManagementProvider } from './context/ManagementContext';
+import { ManagementProvider, useManagement } from './context/ManagementContext';
 import { LoginPage } from './pages/LoginPage';
 import { AppLayout } from './components/layout/AppLayout';
 import { FullPageLoader } from './components/ui/Spinner';
@@ -12,16 +12,22 @@ import { OrcamentosView } from './components/pricing/OrcamentosView';
 import { CadastroProdutosView } from './components/inventory/CadastroProdutosView';
 import { MovimentacoesView } from './components/inventory/MovimentacoesView';
 import { RelatoriosView } from './components/inventory/RelatoriosView';
+import { canUserAccessTab } from './utils/permissions';
 
 const AppContent: React.FC = () => {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { user, isAuthenticated, isLoading } = useAuth();
+  const { users, profiles } = useManagement();
   const [activeTab, setActiveTab] = useState<string>('inicio');
 
   useEffect(() => {
     if (!isAuthenticated) {
       setActiveTab('inicio');
+      return;
     }
-  }, [isAuthenticated]);
+    if (activeTab !== 'inicio' && !canUserAccessTab(user, users, profiles, activeTab)) {
+      setActiveTab('inicio');
+    }
+  }, [isAuthenticated, activeTab, user, users, profiles]);
 
   if (isLoading) {
     return <FullPageLoader message="Carregando..." />;
@@ -32,17 +38,38 @@ const AppContent: React.FC = () => {
     return <LoginPage />;
   }
 
+  const hasAccess = (tabId: string) => canUserAccessTab(user, users, profiles, tabId);
+  const currentTabAuthorized = activeTab === 'inicio' || hasAccess(activeTab);
+
   // Authenticated workspace
   return (
-    <AppLayout activeTab={activeTab} onSelectTab={(tabId) => setActiveTab(tabId)}>
-      {activeTab === 'inicio' && <WelcomeView onSelectTab={(tabId) => setActiveTab(tabId)} />}
-      {activeTab === 'gestao-precos-orcamentos' && <OrcamentosView />}
-      {activeTab === 'gestao-precos' && <GestaoPrecosView />}
-      {activeTab === 'gestao-estoque-produtos' && <CadastroProdutosView />}
-      {activeTab === 'gestao-estoque-movimentacoes' && <MovimentacoesView />}
-      {activeTab === 'gestao-estoque-relatorios' && <RelatoriosView />}
-      {activeTab === 'configuracoes-perfis' && <PerfisView />}
-      {activeTab === 'configuracoes-usuarios' && <UsuariosView />}
+    <AppLayout
+      activeTab={currentTabAuthorized ? activeTab : 'inicio'}
+      onSelectTab={(tabId) => {
+        if (tabId === 'inicio' || hasAccess(tabId)) {
+          setActiveTab(tabId);
+        }
+      }}
+    >
+      {(activeTab === 'inicio' || !currentTabAuthorized) && (
+        <WelcomeView onSelectTab={(tabId) => hasAccess(tabId) && setActiveTab(tabId)} />
+      )}
+      {activeTab === 'gestao-precos-orcamentos' && hasAccess('gestao-precos-orcamentos') && (
+        <OrcamentosView />
+      )}
+      {activeTab === 'gestao-precos' && hasAccess('gestao-precos') && <GestaoPrecosView />}
+      {activeTab === 'gestao-estoque-produtos' && hasAccess('gestao-estoque-produtos') && (
+        <CadastroProdutosView />
+      )}
+      {activeTab === 'gestao-estoque-movimentacoes' &&
+        hasAccess('gestao-estoque-movimentacoes') && <MovimentacoesView />}
+      {activeTab === 'gestao-estoque-relatorios' && hasAccess('gestao-estoque-relatorios') && (
+        <RelatoriosView />
+      )}
+      {activeTab === 'configuracoes-perfis' && hasAccess('configuracoes-perfis') && <PerfisView />}
+      {activeTab === 'configuracoes-usuarios' && hasAccess('configuracoes-usuarios') && (
+        <UsuariosView />
+      )}
     </AppLayout>
   );
 };

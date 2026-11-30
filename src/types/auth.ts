@@ -3,6 +3,9 @@ export interface UserProfile {
   email: string;
   fullName?: string;
   role?: string;
+  profileId?: string;
+  permissions?: string[];
+  isSystem?: boolean;
   avatarUrl?: string;
   createdAt?: string;
 }

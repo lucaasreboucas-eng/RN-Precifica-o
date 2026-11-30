@@ -1003,6 +1003,9 @@ Retorne apenas os itens reais da tabela de cotação (ignore linhas de cabeçalh
         role:
           matchedProfile?.name ||
           (matchedUser.profileId === 'perfil-admin' ? 'Administrador Geral' : 'Orçamentista'),
+        profileId: matchedUser.profileId,
+        permissions: Array.isArray(matchedProfile?.permissions) ? matchedProfile.permissions : [],
+        isSystem: Boolean(matchedProfile?.isSystem || matchedUser.profileId === 'perfil-admin'),
         createdAt: matchedUser.createdAt || new Date().toISOString(),
       },
     });
