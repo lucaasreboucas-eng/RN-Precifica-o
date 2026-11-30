@@ -22,7 +22,6 @@ export const isSupabaseConfigured = (): boolean => {
   if (!supabaseUrl || !supabaseAnonKey) return false;
   if (
     supabaseUrl.includes('your-project-id') ||
-    supabaseUrl.includes('aojysjfwipdqwhxyqifx') ||
     supabaseAnonKey.includes('...')
   ) {
     return false;
