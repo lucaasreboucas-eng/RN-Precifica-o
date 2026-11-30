@@ -20,8 +20,9 @@ export const LoginPage: React.FC = () => {
   // Modal state
   const [isForgotModalOpen, setIsForgotModalOpen] = useState(false);
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleLogin = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isLoading) return;
     setErrors({});
 
     const cleanEmail = email.trim();
@@ -88,12 +89,22 @@ export const LoginPage: React.FC = () => {
               </Alert>
             )}
 
-            {/* Login Form */}
-            <form onSubmit={handleLogin} className="space-y-4" noValidate>
+            {/* Login Inputs */}
+            <div
+              className="space-y-4"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleLogin();
+                }
+              }}
+            >
               <Input
                 variant="dark"
                 label="E-mail Corporativo"
-                type="email"
+                type="text"
+                inputMode="email"
+                name="login_user_email"
                 placeholder="nome@rnprecificacao.com.br"
                 value={email}
                 onChange={(e) => {
@@ -102,7 +113,10 @@ export const LoginPage: React.FC = () => {
                 }}
                 error={errors.email}
                 leftIcon={<Mail className="w-4 h-4" />}
-                autoComplete="email"
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 disabled={isLoading}
               />
 
@@ -111,6 +125,8 @@ export const LoginPage: React.FC = () => {
                   variant="dark"
                   label="Senha de Acesso"
                   type="password"
+                  suppressBrowserPasswordManager={true}
+                  name="login_access_key"
                   placeholder="••••••••"
                   value={password}
                   onChange={(e) => {
@@ -119,7 +135,10 @@ export const LoginPage: React.FC = () => {
                   }}
                   error={errors.password}
                   leftIcon={<Lock className="w-4 h-4" />}
-                  autoComplete="current-password"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   disabled={isLoading}
                 />
 
@@ -136,7 +155,8 @@ export const LoginPage: React.FC = () => {
 
               {/* Submit Button */}
               <Button
-                type="submit"
+                type="button"
+                onClick={() => handleLogin()}
                 variant="primary"
                 size="lg"
                 fullWidth
@@ -146,7 +166,7 @@ export const LoginPage: React.FC = () => {
               >
                 {isLoading ? 'Autenticando...' : 'Entrar no Sistema'}
               </Button>
-            </form>
+            </div>
           </CardContent>
         </Card>
       </div>

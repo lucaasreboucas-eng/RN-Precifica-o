@@ -10,6 +10,7 @@ export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> 
   rightIcon?: React.ReactNode;
   required?: boolean;
   variant?: 'light' | 'dark';
+  suppressBrowserPasswordManager?: boolean;
 }
 
 export const Input = React.forwardRef<HTMLInputElement, InputProps>(
@@ -26,13 +27,26 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
       className = '',
       disabled,
       variant = 'light',
+      suppressBrowserPasswordManager = false,
+      style,
       ...props
     },
     ref
   ) => {
     const [showPassword, setShowPassword] = useState(false);
     const isPasswordField = type === 'password';
-    const computedType = isPasswordField ? (showPassword ? 'text' : 'password') : type;
+    const computedType =
+      isPasswordField && !suppressBrowserPasswordManager
+        ? showPassword
+          ? 'text'
+          : 'password'
+        : isPasswordField && suppressBrowserPasswordManager
+        ? 'text'
+        : type;
+    const computedStyle: React.CSSProperties | undefined =
+      isPasswordField && suppressBrowserPasswordManager && !showPassword
+        ? ({ ...style, WebkitTextSecurity: 'disc' } as React.CSSProperties)
+        : style;
     const inputId = id || (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
 
     const isDark = variant === 'dark';
@@ -55,6 +69,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             ref={ref}
             id={inputId}
             type={computedType}
+            style={computedStyle}
             disabled={disabled}
             aria-invalid={Boolean(error)}
             className={`w-full h-11 rounded-lg border text-sm transition-all duration-200 outline-none

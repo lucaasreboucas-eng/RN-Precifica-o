@@ -47,6 +47,9 @@ export default function handler(req: any, res: any) {
       role:
         matchedProfile?.name ||
         (matchedUser.profileId === 'perfil-admin' ? 'Administrador Geral' : 'Orçamentista'),
+      profileId: matchedUser.profileId,
+      permissions: Array.isArray(matchedProfile?.permissions) ? matchedProfile.permissions : [],
+      isSystem: Boolean(matchedProfile?.isSystem || matchedUser.profileId === 'perfil-admin'),
       createdAt: matchedUser.createdAt || new Date().toISOString(),
     },
   });

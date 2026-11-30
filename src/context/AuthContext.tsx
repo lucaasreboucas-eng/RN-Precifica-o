@@ -208,13 +208,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // 3. Check Supabase managed_users table if configured
         const client = supabase || (await getSupabaseClient());
         if (client) {
+          let managedUser: any = null;
           const { data: managedUsers } = await client
             .from('managed_users')
             .select('*')
             .ilike('email', cleanEmail)
             .limit(1);
 
-          const managedUser = Array.isArray(managedUsers) ? managedUsers[0] : null;
+          managedUser = Array.isArray(managedUsers) ? managedUsers[0] : null;
+
+          if (!managedUser) {
+            const { data: allManagedUsers } = await client
+              .from('managed_users')
+              .select('*');
+            if (Array.isArray(allManagedUsers)) {
+              managedUser =
+                allManagedUsers.find(
+                  (u: any) => String(u?.email || '').trim().toLowerCase() === cleanEmail
+                ) || null;
+            }
+          }
 
           if (managedUser) {
             if (managedUser.status === 'bloqueado') {
@@ -225,7 +238,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               };
             }
 
-            if (managedUser.password && managedUser.password === password) {
+            const storedPassword = String(managedUser.password || '');
+            const passwordMatches =
+              Boolean(storedPassword) &&
+              (storedPassword === password || storedPassword.trim() === password.trim());
+
+            if (passwordMatches) {
               let resolvedProfile = resolveLocalProfile(managedUser.profile_id);
               if (managedUser.profile_id) {
                 try {
@@ -246,7 +264,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
               const authenticatedManagedUser: UserProfile = {
                 id: managedUser.id,
-                email: managedUser.email,
+                email: String(managedUser.email || '').trim(),
                 fullName: managedUser.name,
                 role: resolvedProfile?.name || 'Usuário',
                 profileId: managedUser.profile_id,

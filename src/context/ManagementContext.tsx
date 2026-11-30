@@ -161,9 +161,11 @@ export const ManagementProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             const storeData = await syncRes.json();
             if (Array.isArray(storeData.profiles) && storeData.profiles.length > 0) {
               setProfiles(storeData.profiles);
+              localProfiles = storeData.profiles;
             }
             if (Array.isArray(storeData.users) && storeData.users.length > 0) {
               setUsers(storeData.users);
+              localUsers = storeData.users;
             }
           }
         } catch (serverErr) {
@@ -263,15 +265,32 @@ export const ManagementProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           );
 
           for (const u of unsyncedUsers) {
-            await client.from('managed_users').upsert({
-              id: u.id,
-              name: u.name,
-              email: u.email,
-              password: u.password || null,
-              profile_id: u.profileId,
-              status: u.status,
-              created_at: u.createdAt || new Date().toISOString(),
-            });
+            const uProfile = localProfiles.find((p) => p.id === u.profileId);
+            if (uProfile) {
+              await client.from('profiles').upsert(
+                {
+                  id: uProfile.id,
+                  name: uProfile.name,
+                  description: uProfile.description || '',
+                  permissions: uProfile.permissions || [],
+                  is_system: Boolean(uProfile.isSystem),
+                  created_at: uProfile.createdAt || new Date().toISOString(),
+                },
+                { onConflict: 'id' }
+              );
+            }
+            await client.from('managed_users').upsert(
+              {
+                id: u.id,
+                name: u.name,
+                email: u.email.trim(),
+                password: u.password || null,
+                profile_id: u.profileId,
+                status: u.status,
+                created_at: u.createdAt || new Date().toISOString(),
+              },
+              { onConflict: 'id' }
+            );
           }
 
           const mappedUsers: ManagedUser[] = usersData.map((row: any) => ({
@@ -539,40 +558,103 @@ export const ManagementProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         );
       }
 
-      const { error } = await client.from('managed_users').upsert(
-        {
-          id: newUser.id,
-          name: newUser.name,
-          email: newUser.email,
-          password: newUser.password || null,
-          profile_id: newUser.profileId,
-          status: newUser.status,
-          created_at: newUser.createdAt,
-        },
-        { onConflict: 'id' }
-      );
-      if (error) console.error('Erro ao salvar usuário no Supabase:', error.message);
+      const { data: existingByEmail } = await client
+        .from('managed_users')
+        .select('id')
+        .ilike('email', newUser.email)
+        .limit(1);
+
+      const existingRow = Array.isArray(existingByEmail) ? existingByEmail[0] : null;
+      if (existingRow?.id && existingRow.id !== newUser.id) {
+        const { error } = await client
+          .from('managed_users')
+          .update({
+            name: newUser.name,
+            email: newUser.email,
+            password: newUser.password || null,
+            profile_id: newUser.profileId,
+            status: newUser.status,
+          })
+          .eq('id', existingRow.id);
+        if (error) console.error('Erro ao atualizar usuário existente no Supabase:', error.message);
+      } else {
+        const { error } = await client.from('managed_users').upsert(
+          {
+            id: newUser.id,
+            name: newUser.name,
+            email: newUser.email,
+            password: newUser.password || null,
+            profile_id: newUser.profileId,
+            status: newUser.status,
+            created_at: newUser.createdAt,
+          },
+          { onConflict: 'id' }
+        );
+        if (error) console.error('Erro ao salvar usuário no Supabase:', error.message);
+      }
     }
   };
 
   const updateUser = async (id: string, userData: Partial<ManagedUser>) => {
+    let updatedFullUser: ManagedUser | undefined;
     setUsers((prev) => {
-      const next = prev.map((item) => (item.id === id ? { ...item, ...userData } : item));
+      const next = prev.map((item) => {
+        if (item.id !== id) return item;
+        updatedFullUser = {
+          ...item,
+          ...userData,
+          email: (userData.email ?? item.email).trim(),
+        };
+        return updatedFullUser;
+      });
       persistUsersToServer(next);
       return next;
     });
 
     const client = supabase || (await getSupabaseClient());
     if (client) {
-      const updatePayload: Record<string, any> = {};
-      if (userData.name !== undefined) updatePayload.name = userData.name;
-      if (userData.email !== undefined) updatePayload.email = userData.email;
-      if (userData.password !== undefined) updatePayload.password = userData.password;
-      if (userData.profileId !== undefined) updatePayload.profile_id = userData.profileId;
-      if (userData.status !== undefined) updatePayload.status = userData.status;
+      const targetUser = updatedFullUser || users.find((u) => u.id === id);
+      const effectiveProfileId = userData.profileId ?? targetUser?.profileId;
+      const assignedProfile = profiles.find((p) => p.id === effectiveProfileId);
+      if (assignedProfile) {
+        await client.from('profiles').upsert(
+          {
+            id: assignedProfile.id,
+            name: assignedProfile.name,
+            description: assignedProfile.description || '',
+            permissions: assignedProfile.permissions || [],
+            is_system: Boolean(assignedProfile.isSystem),
+            created_at: assignedProfile.createdAt || new Date().toISOString(),
+          },
+          { onConflict: 'id' }
+        );
+      }
 
-      const { error } = await client.from('managed_users').update(updatePayload).eq('id', id);
-      if (error) console.error('Erro ao atualizar usuário no Supabase:', error.message);
+      if (targetUser) {
+        const { error } = await client.from('managed_users').upsert(
+          {
+            id: targetUser.id,
+            name: targetUser.name,
+            email: targetUser.email.trim(),
+            password: targetUser.password || null,
+            profile_id: targetUser.profileId,
+            status: targetUser.status,
+            created_at: targetUser.createdAt || new Date().toISOString(),
+          },
+          { onConflict: 'id' }
+        );
+        if (error) console.error('Erro ao atualizar usuário no Supabase:', error.message);
+      } else {
+        const updatePayload: Record<string, any> = {};
+        if (userData.name !== undefined) updatePayload.name = userData.name;
+        if (userData.email !== undefined) updatePayload.email = userData.email.trim();
+        if (userData.password !== undefined) updatePayload.password = userData.password;
+        if (userData.profileId !== undefined) updatePayload.profile_id = userData.profileId;
+        if (userData.status !== undefined) updatePayload.status = userData.status;
+
+        const { error } = await client.from('managed_users').update(updatePayload).eq('id', id);
+        if (error) console.error('Erro ao atualizar usuário no Supabase:', error.message);
+      }
     }
   };
 
