@@ -33,14 +33,14 @@ import {
 } from '../../utils/pricingEngine';
 import { generateResumoOrcamentoPdf } from '../../utils/orcamentoPdfGenerator';
 import { OrcamentoPdfModal } from './OrcamentoPdfModal';
+import { getSupabaseClient, DEFAULT_PARAMS_PROFILE_ID } from '../../lib/supabase';
 
 interface OrcamentoFormViewProps {
   initialOrcamento?: Orcamento | null;
-  onSave: (orcamento: Orcamento) => void;
+  onSave: (orcamento: Orcamento) => Promise<boolean | void> | boolean | void;
   onCancel: () => void;
+  saveErrorExternal?: string | null;
 }
-
-const DEFAULT_PARAMS_STORAGE_KEY = 'rn_precificacao_default_params_v1';
 
 const FALLBACK_DEFAULT_PARAMS: PricingParameters = {
   margemLucroPercent: 30, // 30%
@@ -51,40 +51,33 @@ const FALLBACK_DEFAULT_PARAMS: PricingParameters = {
   antecipacaoPercent: 1.5, // 1.5%
 };
 
-const loadSavedDefaultParams = (): PricingParameters => {
-  try {
-    const raw = localStorage.getItem(DEFAULT_PARAMS_STORAGE_KEY);
-    if (!raw) return { ...FALLBACK_DEFAULT_PARAMS };
-    const parsed = JSON.parse(raw);
-    return {
-      margemLucroPercent:
-        typeof parsed.margemLucroPercent === 'number' && !isNaN(parsed.margemLucroPercent)
-          ? parsed.margemLucroPercent
-          : FALLBACK_DEFAULT_PARAMS.margemLucroPercent,
-      impostoFaturamentoPercent:
-        typeof parsed.impostoFaturamentoPercent === 'number' && !isNaN(parsed.impostoFaturamentoPercent)
-          ? parsed.impostoFaturamentoPercent
-          : FALLBACK_DEFAULT_PARAMS.impostoFaturamentoPercent,
-      taxaAdministrativaPercent:
-        typeof parsed.taxaAdministrativaPercent === 'number' && !isNaN(parsed.taxaAdministrativaPercent)
-          ? parsed.taxaAdministrativaPercent
-          : FALLBACK_DEFAULT_PARAMS.taxaAdministrativaPercent,
-      comissaoVendedorPercent:
-        typeof parsed.comissaoVendedorPercent === 'number' && !isNaN(parsed.comissaoVendedorPercent)
-          ? parsed.comissaoVendedorPercent
-          : FALLBACK_DEFAULT_PARAMS.comissaoVendedorPercent,
-      issPercent:
-        typeof parsed.issPercent === 'number' && !isNaN(parsed.issPercent)
-          ? parsed.issPercent
-          : FALLBACK_DEFAULT_PARAMS.issPercent,
-      antecipacaoPercent:
-        typeof parsed.antecipacaoPercent === 'number' && !isNaN(parsed.antecipacaoPercent)
-          ? parsed.antecipacaoPercent
-          : FALLBACK_DEFAULT_PARAMS.antecipacaoPercent,
-    };
-  } catch {
-    return { ...FALLBACK_DEFAULT_PARAMS };
-  }
+const sanitizePricingDefaults = (raw: any): PricingParameters => {
+  return {
+    margemLucroPercent:
+      typeof raw?.margemLucroPercent === 'number' && !isNaN(raw.margemLucroPercent)
+        ? raw.margemLucroPercent
+        : FALLBACK_DEFAULT_PARAMS.margemLucroPercent,
+    impostoFaturamentoPercent:
+      typeof raw?.impostoFaturamentoPercent === 'number' && !isNaN(raw.impostoFaturamentoPercent)
+        ? raw.impostoFaturamentoPercent
+        : FALLBACK_DEFAULT_PARAMS.impostoFaturamentoPercent,
+    taxaAdministrativaPercent:
+      typeof raw?.taxaAdministrativaPercent === 'number' && !isNaN(raw.taxaAdministrativaPercent)
+        ? raw.taxaAdministrativaPercent
+        : FALLBACK_DEFAULT_PARAMS.taxaAdministrativaPercent,
+    comissaoVendedorPercent:
+      typeof raw?.comissaoVendedorPercent === 'number' && !isNaN(raw.comissaoVendedorPercent)
+        ? raw.comissaoVendedorPercent
+        : FALLBACK_DEFAULT_PARAMS.comissaoVendedorPercent,
+    issPercent:
+      typeof raw?.issPercent === 'number' && !isNaN(raw.issPercent)
+        ? raw.issPercent
+        : FALLBACK_DEFAULT_PARAMS.issPercent,
+    antecipacaoPercent:
+      typeof raw?.antecipacaoPercent === 'number' && !isNaN(raw.antecipacaoPercent)
+        ? raw.antecipacaoPercent
+        : FALLBACK_DEFAULT_PARAMS.antecipacaoPercent,
+  };
 };
 
 type ParamKey =
@@ -154,6 +147,7 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
   initialOrcamento,
   onSave,
   onCancel,
+  saveErrorExternal,
 }) => {
   const { user } = useAuth();
   const usuarioLogado = user?.fullName || 'Usuário';
@@ -173,9 +167,9 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
   );
 
   // Valores padrão salvos para novos orçamentos
-  const [defaultParams, setDefaultParams] = useState<PricingParameters>(() =>
-    loadSavedDefaultParams()
-  );
+  const [defaultParams, setDefaultParams] = useState<PricingParameters>(() => ({
+    ...FALLBACK_DEFAULT_PARAMS,
+  }));
 
   // Pergunta: Cliente com desconto?
   const [temDesconto, setTemDesconto] = useState<boolean>(() =>
@@ -191,7 +185,7 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
   const [params, setParams] = useState<PricingParameters>(() => {
     const startParams = initialOrcamento?.parametros
       ? initialOrcamento.parametros
-      : loadSavedDefaultParams();
+      : { ...FALLBACK_DEFAULT_PARAMS };
     return {
       ...startParams,
       temDesconto: Boolean(startParams.temDesconto),
@@ -224,7 +218,7 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
   const [paramInputs, setParamInputs] = useState<Record<ParamKey, string>>(() => {
     const startParams = initialOrcamento?.parametros
       ? initialOrcamento.parametros
-      : loadSavedDefaultParams();
+      : { ...FALLBACK_DEFAULT_PARAMS };
     return {
       margemLucroPercent: String(startParams.margemLucroPercent),
       impostoFaturamentoPercent: String(startParams.impostoFaturamentoPercent),
@@ -235,54 +229,36 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
     };
   });
 
-  // Carrega os parâmetros padrão salvos no servidor para garantir sincronização entre computadores
+  // Carrega os parâmetros padrão salvos no Supabase para sincronização entre computadores
   useEffect(() => {
     let isMounted = true;
-    const syncDefaultsFromServer = async () => {
+    const syncDefaultsFromDatabase = async () => {
       try {
-        const res = await fetch('/api/store');
-        if (!res.ok) return;
-        const data = await res.json();
-        const remoteDefaults = data?.defaultParams;
-        if (remoteDefaults && typeof remoteDefaults === 'object' && isMounted) {
-          const currentLocal = loadSavedDefaultParams();
-          const validDefaults: PricingParameters = {
-            margemLucroPercent:
-              typeof currentLocal.margemLucroPercent === 'number' && !isNaN(currentLocal.margemLucroPercent)
-                ? currentLocal.margemLucroPercent
-                : (typeof remoteDefaults.margemLucroPercent === 'number' ? remoteDefaults.margemLucroPercent : FALLBACK_DEFAULT_PARAMS.margemLucroPercent),
-            impostoFaturamentoPercent:
-              typeof currentLocal.impostoFaturamentoPercent === 'number' && !isNaN(currentLocal.impostoFaturamentoPercent)
-                ? currentLocal.impostoFaturamentoPercent
-                : (typeof remoteDefaults.impostoFaturamentoPercent === 'number' ? remoteDefaults.impostoFaturamentoPercent : FALLBACK_DEFAULT_PARAMS.impostoFaturamentoPercent),
-            taxaAdministrativaPercent:
-              typeof currentLocal.taxaAdministrativaPercent === 'number' && !isNaN(currentLocal.taxaAdministrativaPercent)
-                ? currentLocal.taxaAdministrativaPercent
-                : (typeof remoteDefaults.taxaAdministrativaPercent === 'number' ? remoteDefaults.taxaAdministrativaPercent : FALLBACK_DEFAULT_PARAMS.taxaAdministrativaPercent),
-            comissaoVendedorPercent:
-              typeof currentLocal.comissaoVendedorPercent === 'number' && !isNaN(currentLocal.comissaoVendedorPercent)
-                ? currentLocal.comissaoVendedorPercent
-                : (typeof remoteDefaults.comissaoVendedorPercent === 'number' ? remoteDefaults.comissaoVendedorPercent : FALLBACK_DEFAULT_PARAMS.comissaoVendedorPercent),
-            issPercent:
-              typeof currentLocal.issPercent === 'number' && !isNaN(currentLocal.issPercent)
-                ? currentLocal.issPercent
-                : (typeof remoteDefaults.issPercent === 'number' ? remoteDefaults.issPercent : FALLBACK_DEFAULT_PARAMS.issPercent),
-            antecipacaoPercent:
-              typeof currentLocal.antecipacaoPercent === 'number' && !isNaN(currentLocal.antecipacaoPercent)
-                ? currentLocal.antecipacaoPercent
-                : (typeof remoteDefaults.antecipacaoPercent === 'number' ? remoteDefaults.antecipacaoPercent : FALLBACK_DEFAULT_PARAMS.antecipacaoPercent),
-          };
-          setDefaultParams(validDefaults);
-          try {
-            localStorage.setItem(DEFAULT_PARAMS_STORAGE_KEY, JSON.stringify(validDefaults));
-          } catch {
-            // ignore
+        let remoteDefaults: any = null;
+        const client = await getSupabaseClient();
+        if (client) {
+          const { data } = await client
+            .from('profiles')
+            .select('description')
+            .eq('id', DEFAULT_PARAMS_PROFILE_ID)
+            .maybeSingle();
+
+          if (data?.description) {
+            try {
+              remoteDefaults = JSON.parse(data.description);
+            } catch {}
           }
-          fetch('/api/store/default-params', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ defaultParams: validDefaults }),
-          }).catch(() => {});
+        } else {
+          const res = await fetch('/api/store', { cache: 'no-store' });
+          if (res.ok) {
+            const data = await res.json();
+            remoteDefaults = data?.defaultParams;
+          }
+        }
+
+        if (remoteDefaults && typeof remoteDefaults === 'object' && isMounted) {
+          const validDefaults = sanitizePricingDefaults(remoteDefaults);
+          setDefaultParams(validDefaults);
           if (!initialOrcamento) {
             setParams((prev) => ({
               ...validDefaults,
@@ -303,7 +279,7 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
         // ignore network errors
       }
     };
-    syncDefaultsFromServer();
+    syncDefaultsFromDatabase();
     return () => {
       isMounted = false;
     };
@@ -355,6 +331,7 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
 
   // Validação ao salvar
   const [saveError, setSaveError] = useState('');
+  const [isSavingOrcamento, setIsSavingOrcamento] = useState(false);
 
   // Anexo de Documento de Cotação
   const cotacaoInputRef = useRef<HTMLInputElement | null>(null);
@@ -574,57 +551,31 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
   };
 
   const persistDefaultParams = async (newDefaults: PricingParameters) => {
-    const sanitized: PricingParameters = {
-      margemLucroPercent:
-        typeof newDefaults.margemLucroPercent === 'number' && !isNaN(newDefaults.margemLucroPercent)
-          ? newDefaults.margemLucroPercent
-          : FALLBACK_DEFAULT_PARAMS.margemLucroPercent,
-      impostoFaturamentoPercent:
-        typeof newDefaults.impostoFaturamentoPercent === 'number' && !isNaN(newDefaults.impostoFaturamentoPercent)
-          ? newDefaults.impostoFaturamentoPercent
-          : FALLBACK_DEFAULT_PARAMS.impostoFaturamentoPercent,
-      taxaAdministrativaPercent:
-        typeof newDefaults.taxaAdministrativaPercent === 'number' && !isNaN(newDefaults.taxaAdministrativaPercent)
-          ? newDefaults.taxaAdministrativaPercent
-          : FALLBACK_DEFAULT_PARAMS.taxaAdministrativaPercent,
-      comissaoVendedorPercent:
-        typeof newDefaults.comissaoVendedorPercent === 'number' && !isNaN(newDefaults.comissaoVendedorPercent)
-          ? newDefaults.comissaoVendedorPercent
-          : FALLBACK_DEFAULT_PARAMS.comissaoVendedorPercent,
-      issPercent:
-        typeof newDefaults.issPercent === 'number' && !isNaN(newDefaults.issPercent)
-          ? newDefaults.issPercent
-          : FALLBACK_DEFAULT_PARAMS.issPercent,
-      antecipacaoPercent:
-        typeof newDefaults.antecipacaoPercent === 'number' && !isNaN(newDefaults.antecipacaoPercent)
-          ? newDefaults.antecipacaoPercent
-          : FALLBACK_DEFAULT_PARAMS.antecipacaoPercent,
-    };
-
+    const sanitized = sanitizePricingDefaults(newDefaults);
     setDefaultParams(sanitized);
 
     try {
-      localStorage.setItem(DEFAULT_PARAMS_STORAGE_KEY, JSON.stringify(sanitized));
-    } catch {}
-
-    try {
-      await fetch('/api/store/default-params', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ defaultParams: sanitized }),
-      });
-      await fetch('/api/store/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ defaultParams: sanitized }),
-      });
-      await fetch('/api/store', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ defaultParams: sanitized }),
-      });
+      const client = await getSupabaseClient();
+      if (client) {
+        await client.from('profiles').upsert(
+          {
+            id: DEFAULT_PARAMS_PROFILE_ID,
+            name: '__app_default_params__',
+            description: JSON.stringify(sanitized),
+            permissions: [],
+            is_system: true,
+          },
+          { onConflict: 'id' }
+        );
+      } else {
+        await fetch('/api/store/default-params', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ defaultParams: sanitized }),
+        });
+      }
     } catch (err) {
-      console.warn('Aviso ao sincronizar parâmetros padrão no servidor:', err);
+      console.warn('Aviso ao sincronizar parâmetros padrão no banco de dados:', err);
     }
   };
 
@@ -700,7 +651,8 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
     persistSingleParam(field, num);
   };
 
-  const handleSaveOrcamento = () => {
+  const handleSaveOrcamento = async () => {
+    if (isSavingOrcamento) return;
     setSaveError('');
 
     // Validate all mandatory fields in "2. Parâmetros do Orçamento"
@@ -799,7 +751,6 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
       issPercent: validatedParams.issPercent,
       antecipacaoPercent: validatedParams.antecipacaoPercent,
     };
-    persistDefaultParams(defaultsToPersist);
 
     const orcamentoToSave: Orcamento = {
       id: initialOrcamento?.id || `orc-${Date.now()}`,
@@ -818,7 +769,13 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
       base: finalCalc.base,
     };
 
-    onSave(orcamentoToSave);
+    setIsSavingOrcamento(true);
+    try {
+      await persistDefaultParams(defaultsToPersist);
+      await onSave(orcamentoToSave);
+    } finally {
+      setIsSavingOrcamento(false);
+    }
   };
 
   return (
@@ -858,13 +815,14 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
           >
             Imprimir Resumo
           </Button>
-          <Button type="button" variant="ghost" onClick={onCancel}>
+          <Button type="button" variant="ghost" onClick={onCancel} disabled={isSavingOrcamento}>
             Cancelar
           </Button>
           <Button
             type="button"
             variant="primary"
             onClick={handleSaveOrcamento}
+            isLoading={isSavingOrcamento}
             leftIcon={<Save className="w-4 h-4" />}
           >
             Salvar Orçamento
@@ -872,9 +830,9 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
         </div>
       </div>
 
-      {saveError && (
+      {(saveError || saveErrorExternal) && (
         <Alert type="error" onClose={() => setSaveError('')}>
-          {saveError}
+          {saveError || saveErrorExternal}
         </Alert>
       )}
 
@@ -1914,6 +1872,7 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
               type="button"
               variant="ghost"
               onClick={onCancel}
+              disabled={isSavingOrcamento}
               className="flex-1 sm:flex-none"
             >
               Cancelar
@@ -1922,6 +1881,7 @@ export const OrcamentoFormView: React.FC<OrcamentoFormViewProps> = ({
               type="button"
               variant="primary"
               onClick={handleSaveOrcamento}
+              isLoading={isSavingOrcamento}
               leftIcon={<Save className="w-4 h-4" />}
               className="flex-1 sm:flex-none"
             >

@@ -15,8 +15,8 @@ import { RelatoriosView } from './components/inventory/RelatoriosView';
 import { canUserAccessTab } from './utils/permissions';
 
 const AppContent: React.FC = () => {
-  const { user, isAuthenticated, isLoading } = useAuth();
-  const { users, profiles } = useManagement();
+  const { user, isAuthenticated, isLoading, signOut } = useAuth();
+  const { users, profiles, hasLoadedRemote } = useManagement();
   const [activeTab, setActiveTab] = useState<string>('inicio');
 
   useEffect(() => {
@@ -24,10 +24,22 @@ const AppContent: React.FC = () => {
       setActiveTab('inicio');
       return;
     }
+    if (hasLoadedRemote && user && user.id !== 'user-adm') {
+      const cleanEmail = String(user.email || '').trim().toLowerCase();
+      const matched = users.find(
+        (u) =>
+          u.id === user.id ||
+          (cleanEmail && String(u.email || '').trim().toLowerCase() === cleanEmail)
+      );
+      if (matched && matched.status === 'bloqueado') {
+        signOut();
+        return;
+      }
+    }
     if (activeTab !== 'inicio' && !canUserAccessTab(user, users, profiles, activeTab)) {
       setActiveTab('inicio');
     }
-  }, [isAuthenticated, activeTab, user, users, profiles]);
+  }, [isAuthenticated, activeTab, user, users, profiles, hasLoadedRemote, signOut]);
 
   if (isLoading) {
     return <FullPageLoader message="Carregando..." />;

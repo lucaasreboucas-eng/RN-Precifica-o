@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   ArrowLeftRight,
   Plus,
@@ -21,31 +21,11 @@ import { Card, CardHeader, CardTitle, CardContent } from '../ui/Card';
 import { Modal } from '../ui/Modal';
 import { Alert } from '../ui/Alert';
 import type { Produto, Movimentacao, MovimentacaoItem } from '../../types/estoque';
-import { supabase, getSupabaseClient } from '../../lib/supabase';
-
-const MOV_STORAGE_KEY = 'rn_precificacao_movimentacoes_prod_v1';
-const DELETED_MOV_KEY = 'rn_precificacao_deleted_movimentacoes_v1';
-const PROD_STORAGE_KEY = 'rn_precificacao_produtos_prod_v1';
-const DELETED_PROD_KEY = 'rn_precificacao_deleted_produtos_v1';
-
-const getLocalDeletedSet = (key: string): Set<string> => {
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return new Set(parsed.filter((id) => typeof id === 'string' && id.trim().length > 0));
-      }
-    }
-  } catch {}
-  return new Set<string>();
-};
-
-const saveLocalDeletedSet = (key: string, ids: Set<string> | string[]) => {
-  try {
-    localStorage.setItem(key, JSON.stringify(Array.from(ids)));
-  } catch {}
-};
+import { getSupabaseClient, clearLegacyLocalStorageData } from '../../lib/supabase';
+import {
+  parseMovimentacaoFromSupabase,
+  serializeMovimentacaoForSupabase,
+} from '../../utils/movimentacaoMapper';
 
 const formatDateTimeBR = (iso: string): string => {
   try {
@@ -78,38 +58,11 @@ const getLocalDateYMD = (iso: string): string => {
 
 export const MovimentacoesView: React.FC = () => {
   // Movimentações registradas
-  const [movimentacoes, setMovimentacoes] = useState<Movimentacao[]>(() => {
-    try {
-      const deletedIds = getLocalDeletedSet(DELETED_MOV_KEY);
-      const saved = localStorage.getItem(MOV_STORAGE_KEY);
-      if (saved) {
-        const parsed: Movimentacao[] = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.filter((m) => m && m.id && !deletedIds.has(m.id));
-        }
-      }
-      return [];
-    } catch {
-      return [];
-    }
-  });
+  const [movimentacoes, setMovimentacoes] = useState<Movimentacao[]>([]);
 
   // Produtos cadastrados (provenientes da aba Cadastro de Produtos)
-  const [produtosCadastrados, setProdutosCadastrados] = useState<Produto[]>(() => {
-    try {
-      const deletedIds = getLocalDeletedSet(DELETED_PROD_KEY);
-      const saved = localStorage.getItem(PROD_STORAGE_KEY);
-      if (saved) {
-        const parsed: Produto[] = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.filter((p) => p && p.id && !deletedIds.has(p.id));
-        }
-      }
-      return [];
-    } catch {
-      return [];
-    }
-  });
+  const [produtosCadastrados, setProdutosCadastrados] = useState<Produto[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
 
   // Navegação lista / cadastro-edição
   const [viewMode, setViewMode] = useState<'list' | 'form'>('list');
@@ -122,9 +75,12 @@ export const MovimentacoesView: React.FC = () => {
   const [filterDataInicio, setFilterDataInicio] = useState('');
   const [filterDataFim, setFilterDataFim] = useState('');
 
-  // Modal de confirmação de exclusão
+  // Modal de confirmação de exclusão e estados de mutação
   const [deletingMov, setDeletingMov] = useState<Movimentacao | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Estados do formulário de movimentação
   const [productSearchQuery, setProductSearchQuery] = useState('');
@@ -153,378 +109,95 @@ export const MovimentacoesView: React.FC = () => {
   const [modalQuantity, setModalQuantity] = useState<string>('1');
   const [modalError, setModalError] = useState<string | null>(null);
 
-  // Carregamento e sincronização de movimentações e produtos
+  // Carregamento e sincronização autoritativa de movimentações e produtos via Supabase
+  const loadData = useCallback(async () => {
+    try {
+      clearLegacyLocalStorageData();
+      const client = await getSupabaseClient();
+
+      if (client) {
+        const [
+          { data: supProds, error: supProdsError },
+          { data: supMovs, error: supMovsError },
+        ] = await Promise.all([
+          client.from('produtos').select('*').order('created_at', { ascending: false }),
+          client.from('movimentacoes').select('*').order('data_hora', { ascending: false }),
+        ]);
+
+        if (!supProdsError && Array.isArray(supProds)) {
+          const mappedProds: Produto[] = supProds
+            .filter((row: any) => row && row.id)
+            .map((row: any) => ({
+              id: String(row.id),
+              codigo: String(row.codigo || ''),
+              descricao: String(row.descricao || ''),
+              createdAt: row.created_at || new Date().toISOString(),
+              updatedAt: row.updated_at || undefined,
+            }));
+
+          setProdutosCadastrados((prev) =>
+            JSON.stringify(prev) !== JSON.stringify(mappedProds) ? mappedProds : prev
+          );
+        }
+
+        if (!supMovsError && Array.isArray(supMovs)) {
+          const mappedMovs: Movimentacao[] = supMovs
+            .filter((row: any) => row && row.id)
+            .map(parseMovimentacaoFromSupabase);
+
+          setMovimentacoes((prev) =>
+            JSON.stringify(prev) !== JSON.stringify(mappedMovs) ? mappedMovs : prev
+          );
+        }
+
+        return;
+      }
+
+      // Fallback apenas quando Supabase não está configurado
+      const res = await fetch('/api/store', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.movimentacoes)) {
+          setMovimentacoes(data.movimentacoes);
+        }
+        if (Array.isArray(data.produtos)) {
+          setProdutosCadastrados(data.produtos);
+        }
+      }
+    } catch (err) {
+      console.error('Erro ao carregar movimentações:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let isMounted = true;
-
-    const loadData = async () => {
-      try {
-        const deletedMovIds = getLocalDeletedSet(DELETED_MOV_KEY);
-        const deletedProdIds = getLocalDeletedSet(DELETED_PROD_KEY);
-
-        let localMovs: Movimentacao[] = [];
-        try {
-          const rawMovs = localStorage.getItem(MOV_STORAGE_KEY);
-          if (rawMovs) {
-            const parsed = JSON.parse(rawMovs);
-            if (Array.isArray(parsed)) {
-              localMovs = parsed.filter((m: Movimentacao) => m && m.id && !deletedMovIds.has(m.id));
-            }
-          }
-        } catch {}
-
-        let localProds: Produto[] = [];
-        try {
-          const rawProds = localStorage.getItem(PROD_STORAGE_KEY);
-          if (rawProds) {
-            const parsed = JSON.parse(rawProds);
-            if (Array.isArray(parsed)) {
-              localProds = parsed.filter((p: Produto) => p && p.id && !deletedProdIds.has(p.id));
-            }
-          }
-        } catch {}
-
-        const syncRes = await fetch('/api/store/sync', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            movimentacoes: localMovs,
-            deletedMovimentacaoIds: Array.from(deletedMovIds),
-            produtos: localProds,
-            deletedProdutoIds: Array.from(deletedProdIds),
-          }),
-        });
-
-        if (syncRes.ok && isMounted) {
-          const storeData = await syncRes.json();
-
-          if (Array.isArray(storeData.deletedMovimentacaoIds)) {
-            let updated = false;
-            storeData.deletedMovimentacaoIds.forEach((id: string) => {
-              if (typeof id === 'string' && id.trim() && !deletedMovIds.has(id)) {
-                deletedMovIds.add(id);
-                updated = true;
-              }
-            });
-            if (updated) saveLocalDeletedSet(DELETED_MOV_KEY, deletedMovIds);
-          }
-
-          if (Array.isArray(storeData.deletedProdutoIds)) {
-            let updated = false;
-            storeData.deletedProdutoIds.forEach((id: string) => {
-              if (typeof id === 'string' && id.trim() && !deletedProdIds.has(id)) {
-                deletedProdIds.add(id);
-                updated = true;
-              }
-            });
-            if (updated) saveLocalDeletedSet(DELETED_PROD_KEY, deletedProdIds);
-          }
-
-          if (Array.isArray(storeData.movimentacoes)) {
-            const validServerMovs: Movimentacao[] = storeData.movimentacoes.filter(
-              (m: any) => m && m.id && !deletedMovIds.has(m.id)
-            );
-            const serverIds = new Set(validServerMovs.map((m) => m.id));
-            const missingOnServer = localMovs.filter(
-              (l) => !serverIds.has(l.id) && !deletedMovIds.has(l.id)
-            );
-            const merged = [...validServerMovs, ...missingOnServer];
-            setMovimentacoes(merged);
-            localStorage.setItem(MOV_STORAGE_KEY, JSON.stringify(merged));
-            localMovs = merged;
-          }
-
-          if (Array.isArray(storeData.produtos)) {
-            const validServerProds: Produto[] = storeData.produtos.filter(
-              (p: any) => p && p.id && !deletedProdIds.has(p.id)
-            );
-            const serverIds = new Set(validServerProds.map((p) => p.id));
-            const missingOnServer = localProds.filter(
-              (l) => !serverIds.has(l.id) && !deletedProdIds.has(l.id)
-            );
-            const mergedProds = [...validServerProds, ...missingOnServer];
-            setProdutosCadastrados(mergedProds);
-            localStorage.setItem(PROD_STORAGE_KEY, JSON.stringify(mergedProds));
-            localProds = mergedProds;
-          }
-        }
-
-        // Sincroniza movimentações e produtos com Supabase
-        try {
-          const client = await getSupabaseClient();
-          if (client) {
-            // 1. Produtos do Supabase
-            const { data: supProds, error: supProdsError } = await client
-              .from('produtos')
-              .select('*')
-              .order('created_at', { ascending: false });
-
-            if (!supProdsError && Array.isArray(supProds) && isMounted) {
-              const validRemoteProds = supProds.filter(
-                (row: any) => row && row.id && !deletedProdIds.has(row.id)
-              );
-
-              if (validRemoteProds.length > 0 || supProds.length > 0) {
-                const mappedProds: Produto[] = validRemoteProds.map((row: any) => ({
-                  id: row.id,
-                  codigo: row.codigo,
-                  descricao: row.descricao,
-                  createdAt: row.created_at || new Date().toISOString(),
-                  updatedAt: row.updated_at || undefined,
-                }));
-
-                const remoteProdIds = new Set(mappedProds.map((p) => p.id));
-                const unsyncedProds = localProds.filter(
-                  (l) => l.id && !remoteProdIds.has(l.id) && !deletedProdIds.has(l.id)
-                );
-                const mergedProds = [...unsyncedProds, ...mappedProds];
-                setProdutosCadastrados(mergedProds);
-                localStorage.setItem(PROD_STORAGE_KEY, JSON.stringify(mergedProds));
-                fetch('/api/store/produtos', {
-                  method: 'PUT',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ produtos: mergedProds }),
-                }).catch(() => {});
-              }
-            }
-
-            // 2. Movimentações do Supabase
-            const { data: supMovs, error: supMovsError } = await client
-              .from('movimentacoes')
-              .select('*')
-              .order('data_hora', { ascending: false });
-
-            if (!supMovsError && Array.isArray(supMovs) && isMounted) {
-              supMovs.forEach((row: any) => {
-                if (row && row.id && deletedMovIds.has(row.id)) {
-                  Promise.resolve(client.from('movimentacoes').delete().eq('id', row.id)).catch(
-                    () => {}
-                  );
-                }
-              });
-
-              const validRemoteMovs = supMovs.filter(
-                (row: any) => row && row.id && !deletedMovIds.has(row.id)
-              );
-
-              if (validRemoteMovs.length > 0 || supMovs.length > 0) {
-                const localMap = new Map(localMovs.map((m) => [m.id, m]));
-                const mappedMovs: Movimentacao[] = validRemoteMovs.map((row: any) => ({
-                  id: row.id,
-                  dataHora: row.data_hora,
-                  itens: Array.isArray(row.itens) ? row.itens : [],
-                  placaVeiculo: row.placa_veiculo,
-                  modeloVeiculo: row.modelo_veiculo,
-                  responsavel: row.responsavel,
-                  mecanico: row.mecanico ?? localMap.get(row.id)?.mecanico,
-                  quemPegou: row.quem_pegou ?? localMap.get(row.id)?.quemPegou,
-                  updatedAt: row.updated_at || undefined,
-                }));
-
-                const remoteMovIds = new Set(mappedMovs.map((m) => m.id));
-                const unsyncedMovs = localMovs.filter(
-                  (l) => l.id && !remoteMovIds.has(l.id) && !deletedMovIds.has(l.id)
-                );
-                const mergedMovs = [...unsyncedMovs, ...mappedMovs];
-                setMovimentacoes(mergedMovs);
-                localStorage.setItem(MOV_STORAGE_KEY, JSON.stringify(mergedMovs));
-                fetch('/api/store/movimentacoes', {
-                  method: 'PUT',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ movimentacoes: mergedMovs }),
-                }).catch(() => {});
-              }
-            }
-          }
-        } catch {
-          // Supabase opcional
-        }
-      } catch {
-        // Persistência local já carregada
-      }
-    };
+    let channel: any = null;
+    let activeClient: any = null;
 
     loadData();
 
-    const intervalId = setInterval(() => {
-      fetch('/api/store')
-        .then((res) => (res.ok ? res.json() : null))
-        .then(async (data) => {
-          if (data && isMounted) {
-            const deletedMovIds = getLocalDeletedSet(DELETED_MOV_KEY);
-            if (Array.isArray(data.deletedMovimentacaoIds)) {
-              let updated = false;
-              data.deletedMovimentacaoIds.forEach((id: string) => {
-                if (typeof id === 'string' && id.trim() && !deletedMovIds.has(id)) {
-                  deletedMovIds.add(id);
-                  updated = true;
-                }
-              });
-              if (updated) saveLocalDeletedSet(DELETED_MOV_KEY, deletedMovIds);
-            }
+    const setupRealtime = async () => {
+      const client = await getSupabaseClient();
+      if (!client || !isMounted) return;
+      activeClient = client;
 
-            if (Array.isArray(data.movimentacoes)) {
-              const freshServerMovs: Movimentacao[] = data.movimentacoes.filter(
-                (m: any) => m && m.id && !deletedMovIds.has(m.id)
-              );
-              setMovimentacoes((prev) => {
-                const filteredPrev = prev.filter((m) => m && m.id && !deletedMovIds.has(m.id));
-                const prevJson = JSON.stringify(filteredPrev);
-                const serverIds = new Set(freshServerMovs.map((m) => m.id));
-                const localOnly = filteredPrev.filter(
-                  (m) => !serverIds.has(m.id) && !deletedMovIds.has(m.id)
-                );
-                const combined = [...freshServerMovs, ...localOnly];
-                const newJson = JSON.stringify(combined);
-                if (prevJson !== newJson) {
-                  localStorage.setItem(MOV_STORAGE_KEY, JSON.stringify(combined));
-                  return combined;
-                }
-                return filteredPrev;
-              });
-            }
-
-            const deletedProdIds = getLocalDeletedSet(DELETED_PROD_KEY);
-            if (Array.isArray(data.deletedProdutoIds)) {
-              let updatedProdDel = false;
-              data.deletedProdutoIds.forEach((id: string) => {
-                if (typeof id === 'string' && id.trim() && !deletedProdIds.has(id)) {
-                  deletedProdIds.add(id);
-                  updatedProdDel = true;
-                }
-              });
-              if (updatedProdDel) saveLocalDeletedSet(DELETED_PROD_KEY, deletedProdIds);
-            }
-
-            if (Array.isArray(data.produtos)) {
-              const freshServerProds: Produto[] = data.produtos.filter(
-                (p: any) => p && p.id && !deletedProdIds.has(p.id)
-              );
-              let localProds: Produto[] = [];
-              try {
-                const rawLocal = localStorage.getItem(PROD_STORAGE_KEY);
-                if (rawLocal) {
-                  const parsed = JSON.parse(rawLocal);
-                  if (Array.isArray(parsed)) {
-                    localProds = parsed.filter(
-                      (p: Produto) => p && p.id && !deletedProdIds.has(p.id)
-                    );
-                  }
-                }
-              } catch {}
-
-              setProdutosCadastrados((prev) => {
-                const mergedPrevAndLocal = new Map<string, Produto>();
-                prev.forEach((p) => {
-                  if (p && p.id && !deletedProdIds.has(p.id)) {
-                    mergedPrevAndLocal.set(p.id, p);
-                  }
-                });
-                localProds.forEach((p) => {
-                  if (p && p.id && !deletedProdIds.has(p.id)) {
-                    mergedPrevAndLocal.set(p.id, p);
-                  }
-                });
-                const filteredLocal = Array.from(mergedPrevAndLocal.values());
-                const serverIds = new Set(freshServerProds.map((p) => p.id));
-                const localOnly = filteredLocal.filter(
-                  (p) => !serverIds.has(p.id) && !deletedProdIds.has(p.id)
-                );
-                const combined = [...freshServerProds, ...localOnly];
-                const prevJson = JSON.stringify(prev);
-                const newJson = JSON.stringify(combined);
-                if (prevJson !== newJson) {
-                  try {
-                    localStorage.setItem(PROD_STORAGE_KEY, newJson);
-                  } catch {}
-                  return combined;
-                }
-                return prev;
-              });
-            }
-
-            // Atualiza movimentações e produtos diretamente do Supabase
-            try {
-              const client = await getSupabaseClient();
-              if (client && isMounted) {
-                const [{ data: supMovs, error: movErr }, { data: supProds, error: prodErr }] =
-                  await Promise.all([
-                    client
-                      .from('movimentacoes')
-                      .select('*')
-                      .order('data_hora', { ascending: false }),
-                    client
-                      .from('produtos')
-                      .select('*')
-                      .order('created_at', { ascending: false }),
-                  ]);
-
-                if (!movErr && Array.isArray(supMovs) && isMounted) {
-                  const mappedMovs: Movimentacao[] = supMovs
-                    .filter((row: any) => row && row.id && !deletedMovIds.has(row.id))
-                    .map((row: any) => ({
-                      id: row.id,
-                      dataHora: row.data_hora,
-                      itens: Array.isArray(row.itens) ? row.itens : [],
-                      placaVeiculo: row.placa_veiculo,
-                      modeloVeiculo: row.modelo_veiculo,
-                      responsavel: row.responsavel,
-                      updatedAt: row.updated_at || undefined,
-                    }));
-
-                  setMovimentacoes((prev) => {
-                    const filteredPrev = prev.filter((m) => m && m.id && !deletedMovIds.has(m.id));
-                    const prevMap = new Map(filteredPrev.map((m) => [m.id, m]));
-                    const hydratedMappedMovs = mappedMovs.map((m) => ({
-                      ...m,
-                      mecanico: m.mecanico ?? prevMap.get(m.id)?.mecanico,
-                      quemPegou: m.quemPegou ?? prevMap.get(m.id)?.quemPegou,
-                    }));
-                    const remoteIds = new Set(hydratedMappedMovs.map((m) => m.id));
-                    const localOnly = filteredPrev.filter(
-                      (m) => !remoteIds.has(m.id) && !deletedMovIds.has(m.id)
-                    );
-                    const combined = [...localOnly, ...hydratedMappedMovs];
-                    if (JSON.stringify(filteredPrev) !== JSON.stringify(combined)) {
-                      localStorage.setItem(MOV_STORAGE_KEY, JSON.stringify(combined));
-                      return combined;
-                    }
-                    return filteredPrev;
-                  });
-                }
-
-                if (!prodErr && Array.isArray(supProds) && isMounted) {
-                  const mappedProds: Produto[] = supProds
-                    .filter((row: any) => row && row.id && !deletedProdIds.has(row.id))
-                    .map((row: any) => ({
-                      id: row.id,
-                      codigo: row.codigo,
-                      descricao: row.descricao,
-                      createdAt: row.created_at || new Date().toISOString(),
-                      updatedAt: row.updated_at || undefined,
-                    }));
-
-                  setProdutosCadastrados((prev) => {
-                    const filteredPrev = prev.filter((p) => p && p.id && !deletedProdIds.has(p.id));
-                    const remoteIds = new Set(mappedProds.map((p) => p.id));
-                    const localOnly = filteredPrev.filter(
-                      (p) => !remoteIds.has(p.id) && !deletedProdIds.has(p.id)
-                    );
-                    const combined = [...localOnly, ...mappedProds];
-                    if (JSON.stringify(filteredPrev) !== JSON.stringify(combined)) {
-                      try {
-                        localStorage.setItem(PROD_STORAGE_KEY, JSON.stringify(combined));
-                      } catch {}
-                      return combined;
-                    }
-                    return filteredPrev;
-                  });
-                }
-              }
-            } catch {}
-          }
+      channel = client
+        .channel('movimentacoes-realtime-sync')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'movimentacoes' }, () => {
+          loadData();
         })
-        .catch(() => {});
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'produtos' }, () => {
+          loadData();
+        })
+        .subscribe();
+    };
+
+    setupRealtime();
+
+    const intervalId = setInterval(() => {
+      loadData();
     }, 4000);
 
     const onFocus = () => {
@@ -536,35 +209,48 @@ export const MovimentacoesView: React.FC = () => {
       isMounted = false;
       clearInterval(intervalId);
       window.removeEventListener('focus', onFocus);
+      if (activeClient && channel) {
+        activeClient.removeChannel(channel);
+      }
     };
-  }, []);
+  }, [loadData]);
 
-  useEffect(() => {
-    const deletedIds = getLocalDeletedSet(DELETED_MOV_KEY);
-    const clean = movimentacoes.filter((m) => m && m.id && !deletedIds.has(m.id));
-    localStorage.setItem(MOV_STORAGE_KEY, JSON.stringify(clean));
-  }, [movimentacoes]);
-
-  // Recarrega produtos atualizados do localStorage ao abrir o formulário
-  const refreshLocalProducts = () => {
+  // Recarrega produtos atualizados diretamente do Supabase ao abrir formulário/pesquisa
+  const refreshProductsFromDatabase = useCallback(async () => {
     try {
-      const deletedIds = getLocalDeletedSet(DELETED_PROD_KEY);
-      const raw = localStorage.getItem(PROD_STORAGE_KEY);
-      if (raw) {
-        const parsed: Produto[] = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          const validLocal = parsed.filter((p) => p && p.id && !deletedIds.has(p.id));
-          setProdutosCadastrados((prev) => {
-            const localIds = new Set(validLocal.map((p) => p.id));
-            const serverOnly = prev.filter(
-              (p) => p && p.id && !deletedIds.has(p.id) && !localIds.has(p.id)
-            );
-            return [...validLocal, ...serverOnly];
-          });
+      const client = await getSupabaseClient();
+      if (client) {
+        const { data: supProds, error } = await client
+          .from('produtos')
+          .select('*')
+          .order('created_at', { ascending: false });
+
+        if (!error && Array.isArray(supProds)) {
+          const mappedProds: Produto[] = supProds
+            .filter((row: any) => row && row.id)
+            .map((row: any) => ({
+              id: String(row.id),
+              codigo: String(row.codigo || ''),
+              descricao: String(row.descricao || ''),
+              createdAt: row.created_at || new Date().toISOString(),
+              updatedAt: row.updated_at || undefined,
+            }));
+          setProdutosCadastrados(mappedProds);
+        }
+        return;
+      }
+
+      const res = await fetch('/api/store', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.produtos)) {
+          setProdutosCadastrados(data.produtos);
         }
       }
-    } catch {}
-  };
+    } catch {
+      // mantém lista em memória em caso de falha transitória
+    }
+  }, []);
 
   const resetForm = () => {
     setProductSearchQuery('');
@@ -582,14 +268,14 @@ export const MovimentacoesView: React.FC = () => {
   };
 
   const handleOpenCreate = () => {
-    refreshLocalProducts();
+    void refreshProductsFromDatabase();
     setEditingMov(null);
     resetForm();
     setViewMode('form');
   };
 
   const handleOpenEdit = (mov: Movimentacao) => {
-    refreshLocalProducts();
+    void refreshProductsFromDatabase();
     setEditingMov(mov);
     setProductSearchQuery('');
     setShowInlineSuggestions(false);
@@ -682,7 +368,7 @@ export const MovimentacoesView: React.FC = () => {
   };
 
   const handleOpenProductSearchModal = () => {
-    refreshLocalProducts();
+    void refreshProductsFromDatabase();
     setModalProductSearch('');
     setModalSelectedProduct(null);
     setModalQuantity('1');
@@ -733,6 +419,7 @@ export const MovimentacoesView: React.FC = () => {
 
   const handleSaveMovimentacao = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
 
     const errors: typeof formErrors = {};
     if (itensMovimentacao.length === 0) {
@@ -785,109 +472,94 @@ export const MovimentacoesView: React.FC = () => {
           updatedAt: now,
         };
 
-    const deletedIds = getLocalDeletedSet(DELETED_MOV_KEY);
-    if (deletedIds.has(movToSave.id)) {
-      deletedIds.delete(movToSave.id);
-      saveLocalDeletedSet(DELETED_MOV_KEY, deletedIds);
-    }
-
-    setMovimentacoes((prev) => {
-      const exists = prev.some((it) => it.id === movToSave.id);
-      const updated = exists
-        ? prev.map((it) => (it.id === movToSave.id ? movToSave : it))
-        : [movToSave, ...prev];
-      try {
-        localStorage.setItem(MOV_STORAGE_KEY, JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
+    setIsSaving(true);
+    setErrorMessage(null);
 
     try {
-      await fetch('/api/store/movimentacoes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ movimentacao: movToSave }),
-      });
-    } catch (err) {
-      console.error('Erro ao salvar movimentação no servidor:', err);
-    }
-
-    try {
-      const client = supabase || (await getSupabaseClient());
+      const client = await getSupabaseClient();
       if (client) {
-        await client.from('movimentacoes').upsert({
-          id: movToSave.id,
-          data_hora: movToSave.dataHora,
-          itens: movToSave.itens,
-          placa_veiculo: movToSave.placaVeiculo,
-          modelo_veiculo: movToSave.modeloVeiculo,
-          responsavel: movToSave.responsavel,
-          updated_at: movToSave.updatedAt || now,
+        const payload = serializeMovimentacaoForSupabase(movToSave, now);
+        const { data, error } = await client
+          .from('movimentacoes')
+          .upsert(payload, { onConflict: 'id' })
+          .select('*')
+          .single();
+
+        if (error) {
+          setFormErrors({
+            general: `Erro ao salvar movimentação no Supabase: ${error.message}`,
+          });
+          return;
+        }
+
+        const persisted = data ? parseMovimentacaoFromSupabase(data) : movToSave;
+        setMovimentacoes((prev) => {
+          const exists = prev.some((it) => it.id === persisted.id);
+          return exists
+            ? prev.map((it) => (it.id === persisted.id ? persisted : it))
+            : [persisted, ...prev];
+        });
+      } else {
+        await fetch('/api/store/movimentacoes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ movimentacao: movToSave }),
+        });
+
+        setMovimentacoes((prev) => {
+          const exists = prev.some((it) => it.id === movToSave.id);
+          return exists
+            ? prev.map((it) => (it.id === movToSave.id ? movToSave : it))
+            : [movToSave, ...prev];
         });
       }
-    } catch {
-      // Supabase opcional
-    }
 
-    setViewMode('list');
-    setEditingMov(null);
-    resetForm();
-    setFeedbackMessage(
-      editingMov
-        ? 'Movimentação atualizada com sucesso!'
-        : 'Movimentação registrada com sucesso!'
-    );
-    setTimeout(() => setFeedbackMessage(null), 4000);
+      setViewMode('list');
+      setEditingMov(null);
+      resetForm();
+      setFeedbackMessage(
+        editingMov
+          ? 'Movimentação atualizada com sucesso!'
+          : 'Movimentação registrada com sucesso!'
+      );
+      setTimeout(() => setFeedbackMessage(null), 4000);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleConfirmDelete = async () => {
-    if (!deletingMov) return;
+    if (!deletingMov || isDeleting) return;
     const idToDelete = deletingMov.id;
 
-    const deletedIds = getLocalDeletedSet(DELETED_MOV_KEY);
-    deletedIds.add(idToDelete);
-    saveLocalDeletedSet(DELETED_MOV_KEY, deletedIds);
-
-    setMovimentacoes((prev) => {
-      const updated = prev.filter((item) => item.id !== idToDelete);
-      try {
-        localStorage.setItem(MOV_STORAGE_KEY, JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
-    setDeletingMov(null);
+    setIsDeleting(true);
+    setErrorMessage(null);
 
     try {
-      await fetch(`/api/store/movimentacoes/${encodeURIComponent(idToDelete)}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: idToDelete }),
-      });
-    } catch (err) {
-      console.error('Erro ao excluir movimentação no servidor:', err);
-    }
-
-    try {
-      await fetch('/api/store/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          deletedMovimentacaoIds: [idToDelete],
-        }),
-      });
-    } catch {}
-
-    try {
-      const client = supabase || (await getSupabaseClient());
+      const client = await getSupabaseClient();
       if (client) {
-        await client.from('movimentacoes').delete().eq('id', idToDelete);
+        const { error } = await client.from('movimentacoes').delete().eq('id', idToDelete);
+        if (error) {
+          setErrorMessage(`Erro ao excluir movimentação no Supabase: ${error.message}`);
+          setDeletingMov(null);
+          return;
+        }
+      } else {
+        await fetch(`/api/store/movimentacoes/${encodeURIComponent(idToDelete)}`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: idToDelete }),
+        });
       }
-    } catch {
-      // Supabase opcional
-    }
 
-    setFeedbackMessage('Movimentação excluída com sucesso.');
-    setTimeout(() => setFeedbackMessage(null), 3000);
+      setMovimentacoes((prev) => prev.filter((item) => item.id !== idToDelete));
+      setDeletingMov(null);
+
+      setFeedbackMessage('Movimentação excluída com sucesso.');
+      setTimeout(() => setFeedbackMessage(null), 3000);
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   const hasActiveFilters = Boolean(
@@ -1345,10 +1017,10 @@ export const MovimentacoesView: React.FC = () => {
 
           {/* 1.4. Botões de ação na parte inferior */}
           <div className="flex items-center justify-end gap-3 pt-2">
-            <Button type="button" variant="ghost" onClick={handleCancelForm}>
+            <Button type="button" variant="ghost" onClick={handleCancelForm} disabled={isSaving}>
               Cancelar
             </Button>
-            <Button type="submit" variant="primary">
+            <Button type="submit" variant="primary" isLoading={isSaving}>
               {editingMov ? 'Salvar' : 'Salvar Movimentação'}
             </Button>
           </div>
@@ -1528,6 +1200,12 @@ export const MovimentacoesView: React.FC = () => {
         </Alert>
       )}
 
+      {errorMessage && (
+        <Alert type="error" onClose={() => setErrorMessage(null)}>
+          {errorMessage}
+        </Alert>
+      )}
+
       {/* 2 & 3. Campo de pesquisa e Filtros (Responsável, Placa do Veículo e Período) */}
       <Card variant="glass">
         <CardContent className="p-4 space-y-3">
@@ -1652,7 +1330,13 @@ export const MovimentacoesView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredMovimentacoes.length === 0 ? (
+                {isLoading ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-500">
+                      Carregando movimentações...
+                    </td>
+                  </tr>
+                ) : filteredMovimentacoes.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-slate-500">
                       {hasActiveFilters
@@ -1759,10 +1443,20 @@ export const MovimentacoesView: React.FC = () => {
           </p>
 
           <div className="flex items-center justify-end gap-3 pt-2">
-            <Button type="button" variant="ghost" onClick={() => setDeletingMov(null)}>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setDeletingMov(null)}
+              disabled={isDeleting}
+            >
               Cancelar
             </Button>
-            <Button type="button" variant="danger" onClick={handleConfirmDelete}>
+            <Button
+              type="button"
+              variant="danger"
+              onClick={handleConfirmDelete}
+              isLoading={isDeleting}
+            >
               Confirmar exclusão
             </Button>
           </div>

@@ -72,9 +72,11 @@ export const PerfisView: React.FC = () => {
   // Delete modal
   const [profileToDelete, setProfileToDelete] = useState<ProfileRole | null>(null);
   const [deleteError, setDeleteError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
-  const handleCreateProfile = (e: React.FormEvent) => {
+  const handleCreateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     setCreateError('');
 
     if (!newProfileName.trim()) {
@@ -82,13 +84,23 @@ export const PerfisView: React.FC = () => {
       return;
     }
 
-    addProfile(newProfileName.trim());
-    setNewProfileName('');
-    setIsCreateModalOpen(false);
+    setIsSaving(true);
+    try {
+      const result = await addProfile(newProfileName.trim());
+      if (!result.success) {
+        setCreateError(result.error || 'Não foi possível criar o perfil.');
+        return;
+      }
+      setNewProfileName('');
+      setIsCreateModalOpen(false);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleUpdateProfile = (e: React.FormEvent) => {
+  const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     setEditError('');
 
     if (!editName.trim()) {
@@ -97,19 +109,49 @@ export const PerfisView: React.FC = () => {
     }
 
     if (editingProfile) {
-      updateProfile(editingProfile.id, { name: editName.trim() });
-      setEditingProfile(null);
+      setIsSaving(true);
+      try {
+        const result = await updateProfile(editingProfile.id, { name: editName.trim() });
+        if (!result.success) {
+          setEditError(result.error || 'Não foi possível atualizar o perfil.');
+          return;
+        }
+        setEditingProfile(null);
+      } finally {
+        setIsSaving(false);
+      }
     }
   };
 
-  const handleDeleteProfile = () => {
-    if (!profileToDelete) return;
-    const result = deleteProfile(profileToDelete.id);
+  const handleDeleteProfile = async () => {
+    if (!profileToDelete || isSaving) return;
+    setIsSaving(true);
+    try {
+      const result = await deleteProfile(profileToDelete.id);
+      if (!result.success) {
+        setDeleteError(result.error || 'Não foi possível excluir este perfil.');
+      } else {
+        setProfileToDelete(null);
+        setDeleteError('');
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleToggleMainTab = async (profileId: string, mainTabId: string) => {
+    setDeleteError('');
+    const result = await toggleMainTabAccess(profileId, mainTabId);
     if (!result.success) {
-      setDeleteError(result.error || 'Não foi possível excluir este perfil.');
-    } else {
-      setProfileToDelete(null);
-      setDeleteError('');
+      setDeleteError(result.error || 'Não foi possível atualizar as permissões.');
+    }
+  };
+
+  const handleToggleSubTab = async (profileId: string, subTabId: string) => {
+    setDeleteError('');
+    const result = await toggleSubTabAccess(profileId, subTabId);
+    if (!result.success) {
+      setDeleteError(result.error || 'Não foi possível atualizar as permissões.');
     }
   };
 
@@ -230,7 +272,7 @@ export const PerfisView: React.FC = () => {
                           /* Botão direto Liberado / Bloqueado para abas sem sub-abas */
                           <button
                             type="button"
-                            onClick={() => toggleMainTabAccess(profile.id, mainTab.id)}
+                            onClick={() => handleToggleMainTab(profile.id, mainTab.id)}
                             className={`px-2 py-0.5 rounded text-[11px] font-semibold flex items-center gap-1 transition-all ${
                               isMainTabEnabled
                                 ? 'bg-amber-400 text-slate-950 hover:bg-amber-300 shadow-xs'
@@ -258,7 +300,7 @@ export const PerfisView: React.FC = () => {
                           /* Botão rápido para alternar todas as sub-abas */
                           <button
                             type="button"
-                            onClick={() => toggleMainTabAccess(profile.id, mainTab.id)}
+                            onClick={() => handleToggleMainTab(profile.id, mainTab.id)}
                             className={`text-[11px] font-semibold px-2 py-0.5 rounded transition-colors ${
                               allSubTabsEnabled
                                 ? 'text-amber-700 hover:text-amber-800'
@@ -297,7 +339,7 @@ export const PerfisView: React.FC = () => {
                                 {/* Botão Liberado / Bloqueado */}
                                 <button
                                   type="button"
-                                  onClick={() => toggleSubTabAccess(profile.id, subTab.id)}
+                                  onClick={() => handleToggleSubTab(profile.id, subTab.id)}
                                   className={`px-2 py-0.5 rounded text-[11px] font-semibold flex items-center gap-1 transition-all ${
                                     hasAccess
                                       ? 'bg-amber-400 text-slate-950 hover:bg-amber-300 shadow-xs'
@@ -364,10 +406,11 @@ export const PerfisView: React.FC = () => {
               type="button"
               variant="ghost"
               onClick={() => setIsCreateModalOpen(false)}
+              disabled={isSaving}
             >
               Cancelar
             </Button>
-            <Button type="submit" variant="primary">
+            <Button type="submit" variant="primary" isLoading={isSaving}>
               Criar Perfil
             </Button>
           </div>
@@ -377,7 +420,7 @@ export const PerfisView: React.FC = () => {
       {/* Modal Editar Nome do Perfil */}
       <Modal
         isOpen={Boolean(editingProfile)}
-        onClose={() => setEditingProfile(null)}
+        onClose={() => !isSaving && setEditingProfile(null)}
         title="Editar Nome do Perfil"
         description="Altere a identificação deste perfil de acesso."
         maxWidth="sm"
@@ -402,10 +445,11 @@ export const PerfisView: React.FC = () => {
               type="button"
               variant="ghost"
               onClick={() => setEditingProfile(null)}
+              disabled={isSaving}
             >
               Cancelar
             </Button>
-            <Button type="submit" variant="primary">
+            <Button type="submit" variant="primary" isLoading={isSaving}>
               Salvar
             </Button>
           </div>
@@ -415,7 +459,7 @@ export const PerfisView: React.FC = () => {
       {/* Modal Excluir Perfil */}
       <Modal
         isOpen={Boolean(profileToDelete)}
-        onClose={() => setProfileToDelete(null)}
+        onClose={() => !isSaving && setProfileToDelete(null)}
         title="Excluir Perfil"
         description="Confirmar a exclusão do perfil de acesso."
         maxWidth="sm"
@@ -430,6 +474,7 @@ export const PerfisView: React.FC = () => {
               type="button"
               variant="ghost"
               onClick={() => setProfileToDelete(null)}
+              disabled={isSaving}
             >
               Cancelar
             </Button>
@@ -437,6 +482,7 @@ export const PerfisView: React.FC = () => {
               type="button"
               variant="danger"
               onClick={handleDeleteProfile}
+              isLoading={isSaving}
             >
               Excluir
             </Button>

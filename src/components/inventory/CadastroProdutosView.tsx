@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Package, Plus, Edit2, Trash2, Hash } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
@@ -6,46 +6,19 @@ import { Card, CardHeader, CardTitle, CardContent } from '../ui/Card';
 import { Modal } from '../ui/Modal';
 import { Alert } from '../ui/Alert';
 import type { Produto } from '../../types/estoque';
-import { supabase, getSupabaseClient } from '../../lib/supabase';
+import { getSupabaseClient, clearLegacyLocalStorageData } from '../../lib/supabase';
 
-const STORAGE_KEY = 'rn_precificacao_produtos_prod_v1';
-const DELETED_IDS_KEY = 'rn_precificacao_deleted_produtos_v1';
-
-const getLocalDeletedIds = (): Set<string> => {
-  try {
-    const raw = localStorage.getItem(DELETED_IDS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return new Set(parsed.filter((id) => typeof id === 'string' && id.trim().length > 0));
-      }
-    }
-  } catch {}
-  return new Set<string>();
-};
-
-const saveLocalDeletedIds = (ids: Set<string> | string[]) => {
-  try {
-    localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(Array.from(ids)));
-  } catch {}
-};
+const mapProdutoRow = (row: any): Produto => ({
+  id: String(row.id),
+  codigo: String(row.codigo || ''),
+  descricao: String(row.descricao || ''),
+  createdAt: row.created_at || new Date().toISOString(),
+  updatedAt: row.updated_at || undefined,
+});
 
 export const CadastroProdutosView: React.FC = () => {
-  const [produtos, setProdutos] = useState<Produto[]>(() => {
-    try {
-      const deletedIds = getLocalDeletedIds();
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed: Produto[] = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.filter((p) => p && p.id && !deletedIds.has(p.id));
-        }
-      }
-      return [];
-    } catch {
-      return [];
-    }
-  });
+  const [produtos, setProdutos] = useState<Produto[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
 
   // Modal de Cadastro / Edição
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
@@ -57,203 +30,74 @@ export const CadastroProdutosView: React.FC = () => {
     descricao?: string;
     general?: string;
   }>({});
+  const [isSaving, setIsSaving] = useState(false);
 
   // Modal de Exclusão
   const [deletingProduto, setDeletingProduto] = useState<Produto | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const loadProdutos = useCallback(async () => {
+    try {
+      clearLegacyLocalStorageData();
+      const client = await getSupabaseClient();
+
+      if (client) {
+        const { data, error } = await client
+          .from('produtos')
+          .select('*')
+          .order('created_at', { ascending: false });
+
+        if (!error && Array.isArray(data)) {
+          const mappedRemote = data.filter((row: any) => row && row.id).map(mapProdutoRow);
+          setProdutos((prev) =>
+            JSON.stringify(prev) !== JSON.stringify(mappedRemote) ? mappedRemote : prev
+          );
+          setIsLoading(false);
+          return;
+        }
+      }
+
+      // Offline/unconfigured fallback only when Supabase is unavailable
+      const res = await fetch('/api/store', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.produtos)) {
+          setProdutos(data.produtos);
+        }
+      }
+    } catch (err) {
+      console.error('Erro ao carregar produtos:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
-
-    const loadProdutos = async () => {
-      try {
-        const deletedIds = getLocalDeletedIds();
-        let localProdutos: Produto[] = [];
-        try {
-          const raw = localStorage.getItem(STORAGE_KEY);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) {
-              localProdutos = parsed.filter((p: Produto) => p && p.id && !deletedIds.has(p.id));
-            }
-          }
-        } catch {
-          localProdutos = [];
-        }
-
-        const syncRes = await fetch('/api/store/sync', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            produtos: localProdutos,
-            deletedProdutoIds: Array.from(deletedIds),
-          }),
-        });
-
-        if (syncRes.ok && isMounted) {
-          const storeData = await syncRes.json();
-
-          if (Array.isArray(storeData.deletedProdutoIds)) {
-            let updated = false;
-            storeData.deletedProdutoIds.forEach((id: string) => {
-              if (typeof id === 'string' && id.trim() && !deletedIds.has(id)) {
-                deletedIds.add(id);
-                updated = true;
-              }
-            });
-            if (updated) {
-              saveLocalDeletedIds(deletedIds);
-            }
-          }
-
-          if (Array.isArray(storeData.produtos)) {
-            const validServerProdutos: Produto[] = storeData.produtos.filter(
-              (p: any) => p && p.id && !deletedIds.has(p.id)
-            );
-            const serverIds = new Set(validServerProdutos.map((p) => p.id));
-            const missingOnServer = localProdutos.filter(
-              (l) => !serverIds.has(l.id) && !deletedIds.has(l.id)
-            );
-            const merged = [...validServerProdutos, ...missingOnServer];
-            setProdutos(merged);
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-            localProdutos = merged;
-          }
-        }
-
-        // Sincroniza com Supabase
-        try {
-          const client = await getSupabaseClient();
-          if (client) {
-            const { data, error } = await client
-              .from('produtos')
-              .select('*')
-              .order('created_at', { ascending: false });
-
-            if (!error && Array.isArray(data) && isMounted) {
-              data.forEach((row: any) => {
-                if (row && row.id && deletedIds.has(row.id)) {
-                  Promise.resolve(client.from('produtos').delete().eq('id', row.id)).catch(() => {});
-                }
-              });
-
-              const validRemoteRows = data.filter(
-                (row: any) => row && row.id && !deletedIds.has(row.id)
-              );
-
-              if (validRemoteRows.length > 0 || data.length > 0) {
-                const mappedRemote: Produto[] = validRemoteRows.map((row: any) => ({
-                  id: row.id,
-                  codigo: row.codigo,
-                  descricao: row.descricao,
-                  createdAt: row.created_at || new Date().toISOString(),
-                  updatedAt: row.updated_at || undefined,
-                }));
-
-                const remoteIds = new Set(mappedRemote.map((p) => p.id));
-                const unsyncedLocal = localProdutos.filter(
-                  (l) => l.id && !remoteIds.has(l.id) && !deletedIds.has(l.id)
-                );
-                const merged = [...unsyncedLocal, ...mappedRemote];
-                setProdutos(merged);
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-                fetch('/api/store/produtos', {
-                  method: 'PUT',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ produtos: merged }),
-                }).catch(() => {});
-              }
-            }
-          }
-        } catch {
-          // Supabase opcional
-        }
-      } catch {
-        // Persistência local já carregada
-      }
-    };
+    let channel: any = null;
+    let activeClient: any = null;
 
     loadProdutos();
 
-    const intervalId = setInterval(() => {
-      fetch('/api/store')
-        .then((res) => (res.ok ? res.json() : null))
-        .then(async (data) => {
-          if (data && isMounted) {
-            const deletedIds = getLocalDeletedIds();
-            if (Array.isArray(data.deletedProdutoIds)) {
-              let updated = false;
-              data.deletedProdutoIds.forEach((id: string) => {
-                if (typeof id === 'string' && id.trim() && !deletedIds.has(id)) {
-                  deletedIds.add(id);
-                  updated = true;
-                }
-              });
-              if (updated) {
-                saveLocalDeletedIds(deletedIds);
-              }
-            }
+    const setupRealtime = async () => {
+      const client = await getSupabaseClient();
+      if (!client || !isMounted) return;
+      activeClient = client;
 
-            if (Array.isArray(data.produtos)) {
-              const freshServerProdutos: Produto[] = data.produtos.filter(
-                (p: any) => p && p.id && !deletedIds.has(p.id)
-              );
-              setProdutos((prev) => {
-                const filteredPrev = prev.filter((p) => p && p.id && !deletedIds.has(p.id));
-                const prevJson = JSON.stringify(filteredPrev);
-                const serverIds = new Set(freshServerProdutos.map((p) => p.id));
-                const localOnly = filteredPrev.filter(
-                  (p) => !serverIds.has(p.id) && !deletedIds.has(p.id)
-                );
-                const combined = [...freshServerProdutos, ...localOnly];
-                const newJson = JSON.stringify(combined);
-                if (prevJson !== newJson) {
-                  localStorage.setItem(STORAGE_KEY, JSON.stringify(combined));
-                  return combined;
-                }
-                return filteredPrev;
-              });
-            }
-
-            // Atualiza também a partir do Supabase
-            try {
-              const client = await getSupabaseClient();
-              if (client && isMounted) {
-                const { data: remoteRows, error } = await client
-                  .from('produtos')
-                  .select('*')
-                  .order('created_at', { ascending: false });
-
-                if (!error && Array.isArray(remoteRows) && isMounted) {
-                  const mappedRemote: Produto[] = remoteRows
-                    .filter((row: any) => row && row.id && !deletedIds.has(row.id))
-                    .map((row: any) => ({
-                      id: row.id,
-                      codigo: row.codigo,
-                      descricao: row.descricao,
-                      createdAt: row.created_at || new Date().toISOString(),
-                      updatedAt: row.updated_at || undefined,
-                    }));
-
-                  setProdutos((prev) => {
-                    const filteredPrev = prev.filter((p) => p && p.id && !deletedIds.has(p.id));
-                    const remoteIds = new Set(mappedRemote.map((p) => p.id));
-                    const localOnly = filteredPrev.filter(
-                      (p) => !remoteIds.has(p.id) && !deletedIds.has(p.id)
-                    );
-                    const combined = [...localOnly, ...mappedRemote];
-                    if (JSON.stringify(filteredPrev) !== JSON.stringify(combined)) {
-                      localStorage.setItem(STORAGE_KEY, JSON.stringify(combined));
-                      return combined;
-                    }
-                    return filteredPrev;
-                  });
-                }
-              }
-            } catch {}
-          }
+      channel = client
+        .channel('produtos-realtime-sync')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'produtos' }, () => {
+          loadProdutos();
         })
-        .catch(() => {});
+        .subscribe();
+    };
+
+    setupRealtime();
+
+    const intervalId = setInterval(() => {
+      loadProdutos();
     }, 4000);
 
     const onFocus = () => {
@@ -265,14 +109,11 @@ export const CadastroProdutosView: React.FC = () => {
       isMounted = false;
       clearInterval(intervalId);
       window.removeEventListener('focus', onFocus);
+      if (activeClient && channel) {
+        activeClient.removeChannel(channel);
+      }
     };
-  }, []);
-
-  useEffect(() => {
-    const deletedIds = getLocalDeletedIds();
-    const clean = produtos.filter((p) => p && p.id && !deletedIds.has(p.id));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
-  }, [produtos]);
+  }, [loadProdutos]);
 
   const handleOpenCreateModal = () => {
     setEditingProduto(null);
@@ -291,6 +132,7 @@ export const CadastroProdutosView: React.FC = () => {
   };
 
   const handleCloseFormModal = () => {
+    if (isSaving) return;
     setIsFormModalOpen(false);
     setEditingProduto(null);
     setCodigo('');
@@ -300,6 +142,8 @@ export const CadastroProdutosView: React.FC = () => {
 
   const handleSaveProduto = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
+
     const trimmedCodigo = codigo.trim();
     const trimmedDescricao = descricao.trim();
 
@@ -335,106 +179,104 @@ export const CadastroProdutosView: React.FC = () => {
           updatedAt: now,
         };
 
-    const deletedIds = getLocalDeletedIds();
-    if (deletedIds.has(produtoToSave.id)) {
-      deletedIds.delete(produtoToSave.id);
-      saveLocalDeletedIds(deletedIds);
-    }
-
-    setProdutos((prev) => {
-      const exists = prev.some((it) => it.id === produtoToSave.id);
-      const updated = exists
-        ? prev.map((it) => (it.id === produtoToSave.id ? produtoToSave : it))
-        : [produtoToSave, ...prev];
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
-
-    handleCloseFormModal();
+    setIsSaving(true);
+    setErrorMessage(null);
 
     try {
-      await fetch('/api/store/produtos', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ produto: produtoToSave }),
-      });
-    } catch (err) {
-      console.error('Erro ao salvar produto no servidor:', err);
-    }
-
-    try {
-      const client = supabase || (await getSupabaseClient());
+      const client = await getSupabaseClient();
       if (client) {
-        await client.from('produtos').upsert({
-          id: produtoToSave.id,
-          codigo: produtoToSave.codigo,
-          descricao: produtoToSave.descricao,
-          created_at: produtoToSave.createdAt || now,
-          updated_at: produtoToSave.updatedAt || now,
+        const { data, error } = await client
+          .from('produtos')
+          .upsert(
+            {
+              id: produtoToSave.id,
+              codigo: produtoToSave.codigo,
+              descricao: produtoToSave.descricao,
+              created_at: produtoToSave.createdAt || now,
+              updated_at: produtoToSave.updatedAt || now,
+            },
+            { onConflict: 'id' }
+          )
+          .select('*')
+          .single();
+
+        if (error) {
+          setFieldErrors({
+            general: `Erro ao salvar produto no Supabase: ${error.message}`,
+          });
+          return;
+        }
+
+        const persisted = data ? mapProdutoRow(data) : produtoToSave;
+        setProdutos((prev) => {
+          const exists = prev.some((it) => it.id === persisted.id);
+          return exists
+            ? prev.map((it) => (it.id === persisted.id ? persisted : it))
+            : [persisted, ...prev];
+        });
+      } else {
+        await fetch('/api/store/produtos', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ produto: produtoToSave }),
+        });
+
+        setProdutos((prev) => {
+          const exists = prev.some((it) => it.id === produtoToSave.id);
+          return exists
+            ? prev.map((it) => (it.id === produtoToSave.id ? produtoToSave : it))
+            : [produtoToSave, ...prev];
         });
       }
-    } catch {
-      // Supabase opcional
-    }
 
-    setFeedbackMessage(
-      editingProduto
-        ? `Produto "${produtoToSave.descricao}" atualizado com sucesso!`
-        : `Produto "${produtoToSave.descricao}" cadastrado com sucesso!`
-    );
-    setTimeout(() => setFeedbackMessage(null), 4000);
+      setIsFormModalOpen(false);
+      setEditingProduto(null);
+      setCodigo('');
+      setDescricao('');
+      setFieldErrors({});
+
+      setFeedbackMessage(
+        editingProduto
+          ? `Produto "${produtoToSave.descricao}" atualizado com sucesso!`
+          : `Produto "${produtoToSave.descricao}" cadastrado com sucesso!`
+      );
+      setTimeout(() => setFeedbackMessage(null), 4000);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleConfirmDelete = async () => {
-    if (!deletingProduto) return;
+    if (!deletingProduto || isDeleting) return;
     const idToDelete = deletingProduto.id;
 
-    const deletedIds = getLocalDeletedIds();
-    deletedIds.add(idToDelete);
-    saveLocalDeletedIds(deletedIds);
-
-    setProdutos((prev) => {
-      const updated = prev.filter((item) => item.id !== idToDelete);
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
-    setDeletingProduto(null);
+    setIsDeleting(true);
+    setErrorMessage(null);
 
     try {
-      await fetch(`/api/store/produtos/${encodeURIComponent(idToDelete)}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: idToDelete }),
-      });
-    } catch (err) {
-      console.error('Erro ao excluir produto no servidor:', err);
-    }
-
-    try {
-      await fetch('/api/store/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          deletedProdutoIds: [idToDelete],
-        }),
-      });
-    } catch {}
-
-    try {
-      const client = supabase || (await getSupabaseClient());
+      const client = await getSupabaseClient();
       if (client) {
-        await client.from('produtos').delete().eq('id', idToDelete);
+        const { error } = await client.from('produtos').delete().eq('id', idToDelete);
+        if (error) {
+          setErrorMessage(`Erro ao excluir produto no Supabase: ${error.message}`);
+          setDeletingProduto(null);
+          return;
+        }
+      } else {
+        await fetch(`/api/store/produtos/${encodeURIComponent(idToDelete)}`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: idToDelete }),
+        }).catch(() => {});
       }
-    } catch {
-      // Supabase opcional
-    }
 
-    setFeedbackMessage('Produto excluído com sucesso.');
-    setTimeout(() => setFeedbackMessage(null), 3000);
+      setProdutos((prev) => prev.filter((item) => item.id !== idToDelete));
+      setDeletingProduto(null);
+      setFeedbackMessage('Produto excluído com sucesso.');
+      setTimeout(() => setFeedbackMessage(null), 3000);
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   return (
@@ -468,6 +310,12 @@ export const CadastroProdutosView: React.FC = () => {
         </Alert>
       )}
 
+      {errorMessage && (
+        <Alert type="error" onClose={() => setErrorMessage(null)}>
+          {errorMessage}
+        </Alert>
+      )}
+
       {/* Tabela de Produtos Cadastrados */}
       <Card variant="glass" className="overflow-hidden">
         <CardHeader className="border-b border-slate-100 pb-3 bg-slate-50/50">
@@ -492,7 +340,13 @@ export const CadastroProdutosView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {produtos.length === 0 ? (
+                {isLoading && produtos.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="py-8 text-center text-slate-500">
+                      Carregando produtos do banco de dados...
+                    </td>
+                  </tr>
+                ) : produtos.length === 0 ? (
                   <tr>
                     <td colSpan={3} className="py-8 text-center text-slate-500">
                       Nenhum produto cadastrado. Clique em &quot;+ Novo Produto&quot;.
@@ -605,10 +459,15 @@ export const CadastroProdutosView: React.FC = () => {
           />
 
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
-            <Button type="button" variant="ghost" onClick={handleCloseFormModal}>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={handleCloseFormModal}
+              disabled={isSaving}
+            >
               Cancelar
             </Button>
-            <Button type="submit" variant="primary">
+            <Button type="submit" variant="primary" isLoading={isSaving}>
               Salvar
             </Button>
           </div>
@@ -618,7 +477,7 @@ export const CadastroProdutosView: React.FC = () => {
       {/* Modal Confirmar Exclusão */}
       <Modal
         isOpen={Boolean(deletingProduto)}
-        onClose={() => setDeletingProduto(null)}
+        onClose={() => !isDeleting && setDeletingProduto(null)}
         title="Excluir Produto"
         description="Confirmar a exclusão do produto."
         maxWidth="sm"
@@ -641,10 +500,16 @@ export const CadastroProdutosView: React.FC = () => {
               type="button"
               variant="ghost"
               onClick={() => setDeletingProduto(null)}
+              disabled={isDeleting}
             >
               Cancelar
             </Button>
-            <Button type="button" variant="danger" onClick={handleConfirmDelete}>
+            <Button
+              type="button"
+              variant="danger"
+              onClick={handleConfirmDelete}
+              isLoading={isDeleting}
+            >
               Excluir
             </Button>
           </div>

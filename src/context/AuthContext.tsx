@@ -1,5 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { supabase, isSupabaseConfigured, getSupabaseClient } from '../lib/supabase';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  isSupabaseConfigured,
+  getSupabaseClient,
+  clearLegacyLocalStorageData,
+} from '../lib/supabase';
 import type { UserProfile, LoginCredentials } from '../types/auth';
 
 interface AuthContextType {
@@ -18,53 +23,231 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const SESSION_STORAGE_KEY = 'rn_precificacao_auth_session_v1';
 
+interface ResolvedSupabaseAccount {
+  found: boolean;
+  blocked?: boolean;
+  user?: UserProfile;
+  storedPassword?: string;
+}
+
+async function fetchManagedAccountFromSupabase(
+  client: SupabaseClient,
+  email: string
+): Promise<ResolvedSupabaseAccount> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return { found: false };
+
+  let managedUser: any = null;
+  const { data: matchedRows, error: queryError } = await client
+    .from('managed_users')
+    .select('*')
+    .ilike('email', cleanEmail)
+    .limit(1);
+
+  if (queryError) {
+    throw new Error(queryError.message);
+  }
+
+  managedUser = Array.isArray(matchedRows) ? matchedRows[0] : null;
+
+  if (!managedUser) {
+    const { data: allRows, error: allErr } = await client.from('managed_users').select('*');
+    if (allErr) {
+      throw new Error(allErr.message);
+    }
+    if (Array.isArray(allRows)) {
+      managedUser =
+        allRows.find((u: any) => String(u?.email || '').trim().toLowerCase() === cleanEmail) || null;
+    }
+  }
+
+  if (!managedUser) {
+    return { found: false };
+  }
+
+  if (managedUser.status === 'bloqueado') {
+    return { found: true, blocked: true };
+  }
+
+  let resolvedName = managedUser.profile_id === 'perfil-admin' ? 'Administrador Geral' : 'Usuário';
+  let resolvedPermissions: string[] = [];
+  let resolvedIsSystem = managedUser.profile_id === 'perfil-admin';
+
+  if (managedUser.profile_id) {
+    const { data: profData } = await client
+      .from('profiles')
+      .select('name, permissions, is_system')
+      .eq('id', managedUser.profile_id)
+      .maybeSingle();
+
+    if (profData) {
+      resolvedName = profData.name || resolvedName;
+      resolvedPermissions = Array.isArray(profData.permissions) ? profData.permissions : [];
+      resolvedIsSystem = Boolean(profData.is_system || managedUser.profile_id === 'perfil-admin');
+    }
+  }
+
+  const profile: UserProfile = {
+    id: managedUser.id,
+    email: String(managedUser.email || '').trim(),
+    fullName: managedUser.name,
+    role: resolvedName,
+    profileId: managedUser.profile_id,
+    permissions: resolvedPermissions,
+    isSystem: resolvedIsSystem,
+    createdAt: managedUser.created_at || new Date().toISOString(),
+  };
+
+  return {
+    found: true,
+    blocked: false,
+    user: profile,
+    storedPassword: managedUser.password ? String(managedUser.password) : '',
+  };
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const isConfigured = isSupabaseConfigured();
+  const [isConfigured, setIsConfigured] = useState<boolean>(() => isSupabaseConfigured());
 
-  // Load existing session on initial mount
   useEffect(() => {
     let isMounted = true;
+    let authSubscription: { unsubscribe: () => void } | null = null;
 
-    const checkSession = async () => {
+    const initAuth = async () => {
       try {
-        // Clear any old persistent session keys from localStorage
-        try {
-          localStorage.removeItem('rn_precificacao_auth_session_v1');
-          localStorage.removeItem('rn_precificacao_demo_session');
-          Object.keys(localStorage).forEach((k) => {
-            if (k.startsWith('sb-') || k.includes('supabase.auth')) {
-              localStorage.removeItem(k);
+        clearLegacyLocalStorageData();
+
+        const client = await getSupabaseClient();
+        if (!isMounted) return;
+        setIsConfigured(Boolean(client));
+
+        if (client) {
+          const { data: listenerData } = client.auth.onAuthStateChange(async (_event, session) => {
+            if (!isMounted) return;
+            if (session?.user) {
+              try {
+                const account = await fetchManagedAccountFromSupabase(
+                  client,
+                  session.user.email || ''
+                );
+                if (!isMounted) return;
+                if (account.found && account.blocked) {
+                  await client.auth.signOut();
+                  sessionStorage.removeItem(SESSION_STORAGE_KEY);
+                  setUser(null);
+                  setSessionToken(null);
+                  return;
+                }
+                const resolvedUser: UserProfile =
+                  account.found && account.user
+                    ? account.user
+                    : {
+                        id: session.user.id,
+                        email: session.user.email || '',
+                        fullName:
+                          session.user.user_metadata?.full_name ||
+                          session.user.email?.split('@')[0],
+                        role: session.user.user_metadata?.role || 'Usuário',
+                        permissions: Array.isArray(session.user.user_metadata?.permissions)
+                          ? session.user.user_metadata.permissions
+                          : [],
+                        isSystem: Boolean(session.user.user_metadata?.isSystem),
+                        createdAt: session.user.created_at,
+                      };
+                sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(resolvedUser));
+                setUser(resolvedUser);
+                setSessionToken(session.access_token);
+              } catch {
+                // Keep existing state on transient error
+              }
+            } else {
+              if (!sessionStorage.getItem(SESSION_STORAGE_KEY)) {
+                setUser(null);
+                setSessionToken(null);
+              }
             }
           });
-        } catch {}
+          authSubscription = listenerData?.subscription || null;
 
-        if (isConfigured && supabase) {
-          const { data, error } = await supabase.auth.getSession();
-          if (!error && data?.session?.user && isMounted) {
-            setUser({
-              id: data.session.user.id,
-              email: data.session.user.email || '',
-              fullName: data.session.user.user_metadata?.full_name || data.session.user.email?.split('@')[0],
-              role: 'Administrador',
-              createdAt: data.session.user.created_at,
-            });
-            setSessionToken(data.session.access_token);
-            setIsLoading(false);
-            return;
+          // 1. Check active Supabase Auth session
+          const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+          if (!sessionErr && sessionData?.session?.user && isMounted) {
+            const authUser = sessionData.session.user;
+            try {
+              const account = await fetchManagedAccountFromSupabase(client, authUser.email || '');
+              if (account.found && account.blocked) {
+                await client.auth.signOut();
+                sessionStorage.removeItem(SESSION_STORAGE_KEY);
+                setIsLoading(false);
+                return;
+              }
+              const resolvedUser: UserProfile =
+                account.found && account.user
+                  ? account.user
+                  : {
+                      id: authUser.id,
+                      email: authUser.email || '',
+                      fullName:
+                        authUser.user_metadata?.full_name || authUser.email?.split('@')[0],
+                      role: authUser.user_metadata?.role || 'Usuário',
+                      permissions: Array.isArray(authUser.user_metadata?.permissions)
+                        ? authUser.user_metadata.permissions
+                        : [],
+                      isSystem: Boolean(authUser.user_metadata?.isSystem),
+                      createdAt: authUser.created_at,
+                    };
+              sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(resolvedUser));
+              setUser(resolvedUser);
+              setSessionToken(sessionData.session.access_token);
+              setIsLoading(false);
+              return;
+            } catch {
+              // Fall through to sessionStorage verification
+            }
           }
         }
 
-        // Check active session in sessionStorage (cleared automatically when window/page is closed)
-        const cachedSessionUser = sessionStorage.getItem(SESSION_STORAGE_KEY);
-        if (cachedSessionUser && isMounted) {
+        // 2. Check active tab session in sessionStorage and re-validate against Supabase
+        const cachedSessionRaw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+        if (cachedSessionRaw && isMounted) {
           try {
-            const parsed = JSON.parse(cachedSessionUser);
+            const parsed: UserProfile = JSON.parse(cachedSessionRaw);
             if (parsed?.id && parsed?.email) {
-              setUser(parsed);
-              setSessionToken('auth-session-active');
+              if (client) {
+                try {
+                  const account = await fetchManagedAccountFromSupabase(client, parsed.email);
+                  if (!isMounted) return;
+                  if (account.found) {
+                    if (account.blocked) {
+                      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+                      setUser(null);
+                      setSessionToken(null);
+                    } else if (account.user) {
+                      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(account.user));
+                      setUser(account.user);
+                      setSessionToken('managed-user-session');
+                    }
+                  } else if (parsed.id === 'user-adm') {
+                    setUser(parsed);
+                    setSessionToken('master-admin-session');
+                  } else {
+                    // User removed from Supabase managed_users
+                    sessionStorage.removeItem(SESSION_STORAGE_KEY);
+                    setUser(null);
+                    setSessionToken(null);
+                  }
+                } catch {
+                  // On transient network error, preserve current tab session
+                  setUser(parsed);
+                  setSessionToken('managed-user-session');
+                }
+              } else {
+                setUser(parsed);
+                setSessionToken('auth-session-active');
+              }
             } else {
               sessionStorage.removeItem(SESSION_STORAGE_KEY);
             }
@@ -81,42 +264,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
-    checkSession();
-
-    // Setup Supabase auth state listener if client is configured
-    if (isConfigured && supabase) {
-      const { data: authListener } = supabase.auth.onAuthStateChange(
-        (_event, session) => {
-          if (session?.user) {
-            setUser({
-              id: session.user.id,
-              email: session.user.email || '',
-              fullName: session.user.user_metadata?.full_name || session.user.email?.split('@')[0],
-              role: 'Administrador',
-              createdAt: session.user.created_at,
-            });
-            setSessionToken(session.access_token);
-          } else {
-            // User signed out in Supabase
-            if (!sessionStorage.getItem(SESSION_STORAGE_KEY)) {
-              setUser(null);
-              setSessionToken(null);
-            }
-          }
-          setIsLoading(false);
-        }
-      );
-
-      return () => {
-        isMounted = false;
-        authListener?.subscription.unsubscribe();
-      };
-    }
+    initAuth();
 
     return () => {
       isMounted = false;
+      authSubscription?.unsubscribe();
     };
-  }, [isConfigured]);
+  }, []);
 
   const signIn = useCallback(
     async ({ email, password }: LoginCredentials): Promise<{ success: boolean; error?: string }> => {
@@ -132,105 +286,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       try {
-        // 1. Check master general user adm@rnprecificacao.com.br
-        if (cleanEmail === 'adm@rnprecificacao.com.br' && password === 'adm12345') {
-          const masterAdminUser: UserProfile = {
-            id: 'user-adm',
-            email: 'adm@rnprecificacao.com.br',
-            fullName: 'Administrador Geral',
-            role: 'Administrador Geral',
-            profileId: 'perfil-admin',
-            isSystem: true,
-            createdAt: new Date().toISOString(),
-          };
-          sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(masterAdminUser));
-          localStorage.removeItem('rn_precificacao_auth_session_v1');
-          setUser(masterAdminUser);
-          setSessionToken('master-admin-session');
-          setIsLoading(false);
-          return { success: true };
-        }
+        clearLegacyLocalStorageData();
+        const client = await getSupabaseClient();
+        setIsConfigured(Boolean(client));
 
-        // 2. Check Backend Server Store (/api/store/login) for cross-device users
-        try {
-          const loginRes = await fetch('/api/store/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email: cleanEmail, password }),
-          });
-          if (loginRes.ok) {
-            const loginData = await loginRes.json();
-            if (loginData?.success && loginData?.user) {
-              sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(loginData.user));
-              localStorage.removeItem('rn_precificacao_auth_session_v1');
-              setUser(loginData.user);
-              setSessionToken('server-store-session');
-              setIsLoading(false);
-              return { success: true };
-            }
-          } else if (loginRes.status === 403) {
-            const errData = await loginRes.json().catch(() => ({}));
+        if (client) {
+          // 1. Validate against Supabase managed_users + profiles (authoritative cross-computer source)
+          let account: ResolvedSupabaseAccount = { found: false };
+          try {
+            account = await fetchManagedAccountFromSupabase(client, cleanEmail);
+          } catch (queryErr: any) {
             setIsLoading(false);
             return {
               success: false,
-              error: errData?.error || 'Este usuário está bloqueado. Contate o administrador.',
+              error:
+                'Não foi possível validar suas credenciais no banco de dados Supabase. Tente novamente.',
             };
           }
-        } catch {
-          // continue to Supabase or local fallback if server request fails
-        }
 
-        const resolveLocalProfile = (
-          profileId?: string
-        ): { name?: string; permissions?: string[]; isSystem?: boolean } | undefined => {
-          if (!profileId) return undefined;
-          try {
-            const rawProfiles = localStorage.getItem('rn_precificacao_profiles_prod_v1');
-            if (rawProfiles) {
-              const parsedProfiles = JSON.parse(rawProfiles);
-              if (Array.isArray(parsedProfiles)) {
-                const matched = parsedProfiles.find((p: any) => p && p.id === profileId);
-                if (matched) {
-                  return {
-                    name: matched.name,
-                    permissions: Array.isArray(matched.permissions) ? matched.permissions : [],
-                    isSystem: Boolean(matched.isSystem || matched.id === 'perfil-admin'),
-                  };
-                }
-              }
-            }
-          } catch {}
-          return profileId === 'perfil-admin'
-            ? { name: 'Administrador Geral', isSystem: true }
-            : undefined;
-        };
-
-        // 3. Check Supabase managed_users table if configured
-        const client = supabase || (await getSupabaseClient());
-        if (client) {
-          let managedUser: any = null;
-          const { data: managedUsers } = await client
-            .from('managed_users')
-            .select('*')
-            .ilike('email', cleanEmail)
-            .limit(1);
-
-          managedUser = Array.isArray(managedUsers) ? managedUsers[0] : null;
-
-          if (!managedUser) {
-            const { data: allManagedUsers } = await client
-              .from('managed_users')
-              .select('*');
-            if (Array.isArray(allManagedUsers)) {
-              managedUser =
-                allManagedUsers.find(
-                  (u: any) => String(u?.email || '').trim().toLowerCase() === cleanEmail
-                ) || null;
-            }
-          }
-
-          if (managedUser) {
-            if (managedUser.status === 'bloqueado') {
+          if (account.found) {
+            if (account.blocked) {
               setIsLoading(false);
               return {
                 success: false,
@@ -238,124 +313,92 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               };
             }
 
-            const storedPassword = String(managedUser.password || '');
+            const storedPassword = account.storedPassword || '';
             const passwordMatches =
               Boolean(storedPassword) &&
               (storedPassword === password || storedPassword.trim() === password.trim());
 
-            if (passwordMatches) {
-              let resolvedProfile = resolveLocalProfile(managedUser.profile_id);
-              if (managedUser.profile_id) {
-                try {
-                  const { data: profData } = await client
-                    .from('profiles')
-                    .select('name, permissions, is_system')
-                    .eq('id', managedUser.profile_id)
-                    .maybeSingle();
-                  if (profData) {
-                    resolvedProfile = {
-                      name: profData.name,
-                      permissions: Array.isArray(profData.permissions) ? profData.permissions : [],
-                      isSystem: Boolean(profData.is_system || managedUser.profile_id === 'perfil-admin'),
-                    };
-                  }
-                } catch {}
-              }
-
-              const authenticatedManagedUser: UserProfile = {
-                id: managedUser.id,
-                email: String(managedUser.email || '').trim(),
-                fullName: managedUser.name,
-                role: resolvedProfile?.name || 'Usuário',
-                profileId: managedUser.profile_id,
-                permissions: resolvedProfile?.permissions ?? [],
-                isSystem: Boolean(resolvedProfile?.isSystem || managedUser.profile_id === 'perfil-admin'),
-                createdAt: managedUser.created_at || new Date().toISOString(),
-              };
-              sessionStorage.setItem(
-                SESSION_STORAGE_KEY,
-                JSON.stringify(authenticatedManagedUser)
-              );
-              localStorage.removeItem('rn_precificacao_auth_session_v1');
-              setUser(authenticatedManagedUser);
+            if (passwordMatches && account.user) {
+              sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(account.user));
+              setUser(account.user);
               setSessionToken('managed-user-session');
               setIsLoading(false);
               return { success: true };
             }
-          }
-        }
 
-        // 4. Check local storage managed users (before falling back to Supabase Auth)
-        try {
-          const savedUsersRaw = localStorage.getItem('rn_precificacao_users_prod_v1');
-          if (savedUsersRaw) {
-            const savedUsers = JSON.parse(savedUsersRaw);
-            const matchedLocalUser = Array.isArray(savedUsers)
-              ? savedUsers.find(
-                  (u: any) => String(u?.email || '').trim().toLowerCase() === cleanEmail
-                )
-              : null;
-            if (matchedLocalUser) {
-              if (matchedLocalUser.status === 'bloqueado') {
-                setIsLoading(false);
-                return {
-                  success: false,
-                  error: 'Este usuário está bloqueado. Contate o administrador.',
-                };
-              }
-              if (matchedLocalUser.password && matchedLocalUser.password === password) {
-                const resolvedProfile = resolveLocalProfile(matchedLocalUser.profileId);
-
-                const localUserData: UserProfile = {
-                  id: matchedLocalUser.id,
-                  email: String(matchedLocalUser.email || '').trim(),
-                  fullName: matchedLocalUser.name,
-                  role: resolvedProfile?.name || 'Usuário',
-                  profileId: matchedLocalUser.profileId,
-                  permissions: resolvedProfile?.permissions ?? [],
-                  isSystem: Boolean(resolvedProfile?.isSystem || matchedLocalUser.profileId === 'perfil-admin'),
-                  createdAt: matchedLocalUser.createdAt || new Date().toISOString(),
-                };
-                sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(localUserData));
-                localStorage.removeItem('rn_precificacao_auth_session_v1');
-                setUser(localUserData);
-                setSessionToken('auth-session-active');
-
-                // Sync local users/profiles to backend store in background
-                try {
-                  const rawProfiles = localStorage.getItem('rn_precificacao_profiles_prod_v1');
-                  fetch('/api/store/sync', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      users: savedUsers,
-                      profiles: rawProfiles ? JSON.parse(rawProfiles) : undefined,
-                    }),
-                  }).catch(() => {});
-                } catch {}
-
-                setIsLoading(false);
-                return { success: true };
-              } else {
-                setIsLoading(false);
-                return { success: false, error: 'E-mail ou senha incorretos.' };
-              }
+            // Also attempt Supabase Auth signInWithPassword in case password is managed in auth.users
+            const { data: authData, error: authErr } = await client.auth.signInWithPassword({
+              email: cleanEmail,
+              password,
+            });
+            if (!authErr && authData?.user && account.user) {
+              sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(account.user));
+              setUser(account.user);
+              setSessionToken(authData.session?.access_token || 'managed-user-session');
+              setIsLoading(false);
+              return { success: true };
             }
-          }
-        } catch {
-          // ignore parse error
-        }
 
-        // 5. Try Supabase Auth if user was not found in managed_users or localStorage
-        if (client) {
+            setIsLoading(false);
+            return {
+              success: false,
+              error: 'E-mail ou senha incorretos.',
+            };
+          }
+
+          // 2. Ensure master administrator works even if managed_users row hasn't been seeded yet
+          if (cleanEmail === 'adm@rnprecificacao.com.br' && password === 'adm12345') {
+            await client.from('profiles').upsert(
+              {
+                id: 'perfil-admin',
+                name: 'Administrador Geral',
+                description: 'Acesso total a todas as abas e sub-abas.',
+                permissions: [
+                  'gestao-precos-orcamentos',
+                  'configuracoes-perfis',
+                  'configuracoes-usuarios',
+                ],
+                is_system: true,
+              },
+              { onConflict: 'id', ignoreDuplicates: true }
+            );
+            await client.from('managed_users').upsert(
+              {
+                id: 'user-adm',
+                name: 'Administrador Geral',
+                email: 'adm@rnprecificacao.com.br',
+                password: 'adm12345',
+                profile_id: 'perfil-admin',
+                status: 'ativo',
+              },
+              { onConflict: 'id', ignoreDuplicates: true }
+            );
+
+            const masterAdminUser: UserProfile = {
+              id: 'user-adm',
+              email: 'adm@rnprecificacao.com.br',
+              fullName: 'Administrador Geral',
+              role: 'Administrador Geral',
+              profileId: 'perfil-admin',
+              isSystem: true,
+              createdAt: new Date().toISOString(),
+            };
+            sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(masterAdminUser));
+            setUser(masterAdminUser);
+            setSessionToken('master-admin-session');
+            setIsLoading(false);
+            return { success: true };
+          }
+
+          // 3. Try Supabase Auth directly if user was registered in Supabase Auth
           const { data, error } = await client.auth.signInWithPassword({
-            email: email.trim(),
+            email: cleanEmail,
             password,
           });
 
           if (error) {
             setIsLoading(false);
-            let errorMessage = 'Falha ao autenticar. Verifique suas credenciais.';
+            let errorMessage = 'E-mail ou senha incorretos.';
             if (error.message.includes('Invalid login credentials')) {
               errorMessage = 'E-mail ou senha incorretos.';
             } else if (error.message.includes('Email not confirmed')) {
@@ -371,18 +414,68 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (data.user) {
             const supabaseUserProfile: UserProfile = {
               id: data.user.id,
-              email: data.user.email || email,
-              fullName: data.user.user_metadata?.full_name || email.split('@')[0],
-              role: 'Administrador Geral',
+              email: data.user.email || cleanEmail,
+              fullName: data.user.user_metadata?.full_name || cleanEmail.split('@')[0],
+              role: data.user.user_metadata?.role || 'Usuário',
+              permissions: Array.isArray(data.user.user_metadata?.permissions)
+                ? data.user.user_metadata.permissions
+                : [],
+              isSystem: Boolean(data.user.user_metadata?.isSystem),
               createdAt: data.user.created_at,
             };
             sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(supabaseUserProfile));
-            localStorage.removeItem('rn_precificacao_auth_session_v1');
             setUser(supabaseUserProfile);
             setSessionToken(data.session?.access_token || 'active-session');
             setIsLoading(false);
             return { success: true };
           }
+
+          setIsLoading(false);
+          return {
+            success: false,
+            error: 'E-mail ou senha incorretos.',
+          };
+        }
+
+        // Offline/unconfigured fallback only when Supabase credentials are absent
+        if (cleanEmail === 'adm@rnprecificacao.com.br' && password === 'adm12345') {
+          const masterAdminUser: UserProfile = {
+            id: 'user-adm',
+            email: 'adm@rnprecificacao.com.br',
+            fullName: 'Administrador Geral',
+            role: 'Administrador Geral',
+            profileId: 'perfil-admin',
+            isSystem: true,
+            createdAt: new Date().toISOString(),
+          };
+          sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(masterAdminUser));
+          setUser(masterAdminUser);
+          setSessionToken('master-admin-session');
+          setIsLoading(false);
+          return { success: true };
+        }
+
+        const loginRes = await fetch('/api/store/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, password }),
+        });
+        if (loginRes.ok) {
+          const loginData = await loginRes.json();
+          if (loginData?.success && loginData?.user) {
+            sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(loginData.user));
+            setUser(loginData.user);
+            setSessionToken('server-store-session');
+            setIsLoading(false);
+            return { success: true };
+          }
+        } else if (loginRes.status === 403) {
+          const errData = await loginRes.json().catch(() => ({}));
+          setIsLoading(false);
+          return {
+            success: false,
+            error: errData?.error || 'Este usuário está bloqueado. Contate o administrador.',
+          };
         }
 
         setIsLoading(false);
@@ -398,64 +491,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
     },
-    [isConfigured]
+    []
   );
 
   const loginAsDemo = useCallback(async () => {
-    // No longer used
+    // Disabled
   }, []);
 
   const signOut = useCallback(async () => {
     setIsLoading(true);
     try {
-      if (isConfigured && supabase) {
-        await supabase.auth.signOut();
+      const client = await getSupabaseClient();
+      if (client) {
+        await client.auth.signOut();
       }
     } catch (err) {
       console.error('Erro ao encerrar sessão no Supabase:', err);
     } finally {
       sessionStorage.removeItem(SESSION_STORAGE_KEY);
-      localStorage.removeItem('rn_precificacao_auth_session_v1');
-      localStorage.removeItem('rn_precificacao_demo_session');
-      try {
-        Object.keys(localStorage).forEach((k) => {
-          if (k.startsWith('sb-') || k.includes('supabase.auth')) {
-            localStorage.removeItem(k);
-          }
-        });
-      } catch {}
+      clearLegacyLocalStorageData();
       setUser(null);
       setSessionToken(null);
       setIsLoading(false);
     }
-  }, [isConfigured]);
+  }, []);
 
   const sendPasswordReset = useCallback(
     async (email: string): Promise<{ success: boolean; error?: string; message?: string }> => {
       try {
-        if (isConfigured && supabase) {
-          const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-            redirectTo: window.location.origin,
-          });
-
-          if (error) {
-            return {
-              success: false,
-              error: 'Não foi possível enviar o e-mail de recuperação: ' + error.message,
-            };
-          }
-
+        const client = await getSupabaseClient();
+        if (!client) {
           return {
-            success: true,
-            message: 'Instruções de recuperação foram enviadas para o seu e-mail.',
+            success: false,
+            error:
+              'Serviço de recuperação por e-mail indisponível. Solicite a redefinição de senha ao administrador.',
           };
         }
 
-        // Demo recovery simulation
-        await new Promise((resolve) => setTimeout(resolve, 800));
+        const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
+          redirectTo: window.location.origin,
+        });
+
+        if (error) {
+          return {
+            success: false,
+            error: 'Não foi possível enviar o e-mail de recuperação: ' + error.message,
+          };
+        }
+
         return {
           success: true,
-          message: `Link de redefinição enviado com sucesso para ${email} (modo de teste).`,
+          message: 'Instruções de recuperação foram enviadas para o seu e-mail.',
         };
       } catch (err: any) {
         return {
@@ -464,7 +550,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
     },
-    [isConfigured]
+    []
   );
 
   const value = {

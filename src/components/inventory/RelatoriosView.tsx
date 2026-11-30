@@ -16,23 +16,8 @@ import { Alert } from '../ui/Alert';
 import type { Movimentacao } from '../../types/estoque';
 import { generateRelatorioMovimentacoesPdf } from '../../utils/movimentacoesPdfGenerator';
 import { RelatorioPdfModal } from './RelatorioPdfModal';
-import { getSupabaseClient } from '../../lib/supabase';
-
-const MOV_STORAGE_KEY = 'rn_precificacao_movimentacoes_prod_v1';
-const DELETED_MOV_KEY = 'rn_precificacao_deleted_movimentacoes_v1';
-
-const getLocalDeletedIds = (): Set<string> => {
-  try {
-    const raw = localStorage.getItem(DELETED_MOV_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return new Set(parsed.filter((id) => typeof id === 'string' && id.trim().length > 0));
-      }
-    }
-  } catch {}
-  return new Set<string>();
-};
+import { getSupabaseClient, clearLegacyLocalStorageData } from '../../lib/supabase';
+import { parseMovimentacaoFromSupabase } from '../../utils/movimentacaoMapper';
 
 const formatDateTimeBR = (iso: string): string => {
   try {
@@ -64,21 +49,7 @@ const getLocalDateYMD = (iso: string): string => {
 };
 
 export const RelatoriosView: React.FC = () => {
-  const [movimentacoes, setMovimentacoes] = useState<Movimentacao[]>(() => {
-    try {
-      const deletedIds = getLocalDeletedIds();
-      const saved = localStorage.getItem(MOV_STORAGE_KEY);
-      if (saved) {
-        const parsed: Movimentacao[] = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.filter((m) => m && m.id && !deletedIds.has(m.id));
-        }
-      }
-      return [];
-    } catch {
-      return [];
-    }
-  });
+  const [movimentacoes, setMovimentacoes] = useState<Movimentacao[]>([]);
 
   // 1. Filtros de pesquisa (Data Inicial, Data Final, Placa do Veículo, Responsável)
   const [dataInicio, setDataInicio] = useState('');
@@ -99,94 +70,65 @@ export const RelatoriosView: React.FC = () => {
     count: number;
   } | null>(null);
 
-  // Carrega movimentações atualizadas do servidor, Supabase e localStorage (somente leitura)
+  // Carrega movimentações atualizadas diretamente do Supabase
   useEffect(() => {
     let isMounted = true;
+    let channel: any = null;
+    let activeClient: any = null;
 
     const loadMovimentacoes = async () => {
       try {
-        const deletedIds = getLocalDeletedIds();
+        clearLegacyLocalStorageData();
+        const client = await getSupabaseClient();
 
-        let localMovs: Movimentacao[] = [];
-        try {
-          const rawLocal = localStorage.getItem(MOV_STORAGE_KEY);
-          if (rawLocal) {
-            const parsed = JSON.parse(rawLocal);
-            if (Array.isArray(parsed)) {
-              localMovs = parsed.filter((m: Movimentacao) => m && m.id && !deletedIds.has(m.id));
-            }
+        if (client && isMounted) {
+          const { data: supMovs, error } = await client
+            .from('movimentacoes')
+            .select('*')
+            .order('data_hora', { ascending: false });
+
+          if (!error && Array.isArray(supMovs) && isMounted) {
+            const mappedRemote = supMovs
+              .filter((row: any) => row && row.id)
+              .map(parseMovimentacaoFromSupabase);
+            setMovimentacoes((prev) =>
+              JSON.stringify(prev) !== JSON.stringify(mappedRemote) ? mappedRemote : prev
+            );
+            return;
           }
-        } catch {}
-
-        try {
-          const res = await fetch('/api/store');
-          if (res.ok && isMounted) {
-            const data = await res.json();
-            if (Array.isArray(data.deletedMovimentacaoIds)) {
-              data.deletedMovimentacaoIds.forEach((id: string) => {
-                if (typeof id === 'string' && id.trim()) deletedIds.add(id);
-              });
-            }
-
-            const serverMovs: Movimentacao[] = Array.isArray(data.movimentacoes)
-              ? data.movimentacoes.filter((m: any) => m && m.id && !deletedIds.has(m.id))
-              : [];
-            const serverIds = new Set(serverMovs.map((m) => m.id));
-            const localOnly = localMovs.filter((m) => !serverIds.has(m.id));
-            const merged = [...serverMovs, ...localOnly];
-            setMovimentacoes(merged);
-            localMovs = merged;
-          }
-        } catch {}
-
-        // Consulta também a tabela movimentacoes no Supabase (somente leitura)
-        try {
-          const client = await getSupabaseClient();
-          if (client && isMounted) {
-            const { data: supMovs, error } = await client
-              .from('movimentacoes')
-              .select('*')
-              .order('data_hora', { ascending: false });
-
-            if (!error && Array.isArray(supMovs) && isMounted) {
-              const localMap = new Map(localMovs.map((m) => [m.id, m]));
-              const mappedRemote: Movimentacao[] = supMovs
-                .filter((row: any) => row && row.id && !deletedIds.has(row.id))
-                .map((row: any) => ({
-                  id: row.id,
-                  dataHora: row.data_hora,
-                  itens: Array.isArray(row.itens) ? row.itens : [],
-                  placaVeiculo: row.placa_veiculo,
-                  modeloVeiculo: row.modelo_veiculo,
-                  responsavel: row.responsavel,
-                  mecanico: row.mecanico ?? localMap.get(row.id)?.mecanico,
-                  quemPegou: row.quem_pegou ?? localMap.get(row.id)?.quemPegou,
-                  updatedAt: row.updated_at || undefined,
-                }));
-
-              if (mappedRemote.length > 0 || supMovs.length > 0) {
-                const remoteIds = new Set(mappedRemote.map((m) => m.id));
-                const localOnly = localMovs.filter(
-                  (m) => m.id && !remoteIds.has(m.id) && !deletedIds.has(m.id)
-                );
-                const merged = [...localOnly, ...mappedRemote];
-                setMovimentacoes((prev) =>
-                  JSON.stringify(prev) !== JSON.stringify(merged) ? merged : prev
-                );
-              }
-            }
-          }
-        } catch {
-          // Supabase opcional
         }
-      } catch {
-        // Mantém dados carregados do localStorage
+
+        // Offline/unconfigured fallback only when Supabase is unavailable
+        const res = await fetch('/api/store', { cache: 'no-store' });
+        if (res.ok && isMounted) {
+          const data = await res.json();
+          if (Array.isArray(data.movimentacoes)) {
+            setMovimentacoes(data.movimentacoes);
+          }
+        }
+      } catch (err) {
+        console.error('Erro ao carregar movimentações para relatórios:', err);
       }
     };
 
     loadMovimentacoes();
 
-    const intervalId = setInterval(loadMovimentacoes, 5000);
+    const setupRealtime = async () => {
+      const client = await getSupabaseClient();
+      if (!client || !isMounted) return;
+      activeClient = client;
+
+      channel = client
+        .channel('relatorios-movimentacoes-sync')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'movimentacoes' }, () => {
+          loadMovimentacoes();
+        })
+        .subscribe();
+    };
+
+    setupRealtime();
+
+    const intervalId = setInterval(loadMovimentacoes, 4000);
     const onFocus = () => {
       loadMovimentacoes();
     };
@@ -196,6 +138,9 @@ export const RelatoriosView: React.FC = () => {
       isMounted = false;
       clearInterval(intervalId);
       window.removeEventListener('focus', onFocus);
+      if (activeClient && channel) {
+        activeClient.removeChannel(channel);
+      }
     };
   }, []);
 

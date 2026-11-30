@@ -41,6 +41,8 @@ export const UsuariosView: React.FC = () => {
 
   // Delete modal state
   const [userToDelete, setUserToDelete] = useState<ManagedUser | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   const handleOpenCreateModal = () => {
     setEditingUser(null);
@@ -62,8 +64,9 @@ export const UsuariosView: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  const handleSubmitUser = (e: React.FormEvent) => {
+  const handleSubmitUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     setFormError('');
 
     if (!name.trim()) {
@@ -98,30 +101,55 @@ export const UsuariosView: React.FC = () => {
       return;
     }
 
-    if (editingUser) {
-      updateUser(editingUser.id, {
-        name: name.trim(),
-        email: email.trim(),
-        ...(password.trim() ? { password: password.trim() } : {}),
-        profileId,
-      });
-    } else {
-      addUser({
-        name: name.trim(),
-        email: email.trim(),
-        password: password.trim(),
-        profileId,
-        status: 'ativo',
-      });
-    }
+    setIsSaving(true);
+    try {
+      const result = editingUser
+        ? await updateUser(editingUser.id, {
+            name: name.trim(),
+            email: trimmedEmail,
+            ...(password.trim() ? { password: password.trim() } : {}),
+            profileId,
+          })
+        : await addUser({
+            name: name.trim(),
+            email: trimmedEmail,
+            password: password.trim(),
+            profileId,
+            status: 'ativo',
+          });
 
-    setIsModalOpen(false);
+      if (!result.success) {
+        setFormError(result.error || 'Não foi possível salvar o usuário no banco de dados.');
+        return;
+      }
+
+      setIsModalOpen(false);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleDeleteUser = () => {
-    if (!userToDelete) return;
-    deleteUser(userToDelete.id);
-    setUserToDelete(null);
+  const handleDeleteUser = async () => {
+    if (!userToDelete || isSaving) return;
+    setIsSaving(true);
+    setActionError('');
+    try {
+      const result = await deleteUser(userToDelete.id);
+      if (!result.success) {
+        setActionError(result.error || 'Não foi possível excluir o usuário.');
+      }
+      setUserToDelete(null);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleToggleStatus = async (userId: string) => {
+    setActionError('');
+    const result = await toggleUserStatus(userId);
+    if (!result.success) {
+      setActionError(result.error || 'Não foi possível atualizar o status do usuário.');
+    }
   };
 
   const filteredUsers = users.filter((u) => {
@@ -153,6 +181,12 @@ export const UsuariosView: React.FC = () => {
           Novo Usuário
         </Button>
       </div>
+
+      {actionError && (
+        <Alert type="error" onClose={() => setActionError('')}>
+          {actionError}
+        </Alert>
+      )}
 
       {/* Filter and search bar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-white p-3 rounded-xl border border-slate-200 shadow-xs">
@@ -264,7 +298,7 @@ export const UsuariosView: React.FC = () => {
                         <div className="inline-flex items-center gap-1.5">
                           {/* Bloquear / Desbloquear */}
                           <button
-                            onClick={() => toggleUserStatus(userItem.id)}
+                            onClick={() => handleToggleStatus(userItem.id)}
                             className={`p-1.5 rounded-lg transition-colors ${
                               isBlocked
                                 ? 'text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50'
@@ -394,10 +428,11 @@ export const UsuariosView: React.FC = () => {
               type="button"
               variant="ghost"
               onClick={() => setIsModalOpen(false)}
+              disabled={isSaving}
             >
               Cancelar
             </Button>
-            <Button type="submit" variant="primary">
+            <Button type="submit" variant="primary" isLoading={isSaving}>
               {editingUser ? 'Salvar Alterações' : 'Cadastrar Usuário'}
             </Button>
           </div>
@@ -407,7 +442,7 @@ export const UsuariosView: React.FC = () => {
       {/* Modal Confirmar Exclusão */}
       <Modal
         isOpen={Boolean(userToDelete)}
-        onClose={() => setUserToDelete(null)}
+        onClose={() => !isSaving && setUserToDelete(null)}
         title="Excluir Usuário"
         description="Esta ação removerá permanentemente o acesso do colaborador."
         maxWidth="sm"
@@ -424,10 +459,16 @@ export const UsuariosView: React.FC = () => {
               type="button"
               variant="ghost"
               onClick={() => setUserToDelete(null)}
+              disabled={isSaving}
             >
               Cancelar
             </Button>
-            <Button type="button" variant="danger" onClick={handleDeleteUser}>
+            <Button
+              type="button"
+              variant="danger"
+              onClick={handleDeleteUser}
+              isLoading={isSaving}
+            >
               Confirmar Exclusão
             </Button>
           </div>
