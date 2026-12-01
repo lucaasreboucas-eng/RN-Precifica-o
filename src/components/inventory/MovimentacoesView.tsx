@@ -14,6 +14,7 @@ import {
   Check,
   FilterX,
   Wrench,
+  RotateCcw,
 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
@@ -108,6 +109,22 @@ export const MovimentacoesView: React.FC = () => {
   const [modalSelectedProduct, setModalSelectedProduct] = useState<Produto | null>(null);
   const [modalQuantity, setModalQuantity] = useState<string>('1');
   const [modalError, setModalError] = useState<string | null>(null);
+
+  // Modal de Registro de Peça Devolvida
+  const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
+  const [returnOriginMovId, setReturnOriginMovId] = useState<string>('');
+  const [returnItens, setReturnItens] = useState<MovimentacaoItem[]>([]);
+  const [returnProductQuery, setReturnProductQuery] = useState('');
+  const [returnShowSuggestions, setReturnShowSuggestions] = useState(false);
+  const [returnSelectedProduct, setReturnSelectedProduct] = useState<Produto | null>(null);
+  const [returnItemQuantity, setReturnItemQuantity] = useState<string>('1');
+  const [returnPlaca, setReturnPlaca] = useState('');
+  const [returnModelo, setReturnModelo] = useState('');
+  const [returnResponsavel, setReturnResponsavel] = useState('');
+  const [returnMecanico, setReturnMecanico] = useState('');
+  const [returnObservacao, setReturnObservacao] = useState('');
+  const [returnError, setReturnError] = useState<string | null>(null);
+  const [isSavingReturn, setIsSavingReturn] = useState(false);
 
   // Carregamento e sincronização autoritativa de movimentações e produtos via Supabase
   const loadData = useCallback(async () => {
@@ -578,6 +595,193 @@ export const MovimentacoesView: React.FC = () => {
     setFilterDataFim('');
   };
 
+  // Movimentações de saída disponíveis para vincular devolução
+  const saidasDisponiveis = useMemo(
+    () => movimentacoes.filter((m) => m.tipo !== 'devolucao'),
+    [movimentacoes]
+  );
+
+  // Produtos filtrados no modal de peça devolvida
+  const returnMatchingProducts = useMemo(() => {
+    const q = returnProductQuery.trim().toLowerCase();
+    if (!q) return produtosCadastrados.slice(0, 8);
+    return produtosCadastrados.filter(
+      (p) => p.codigo.toLowerCase().includes(q) || p.descricao.toLowerCase().includes(q)
+    );
+  }, [returnProductQuery, produtosCadastrados]);
+
+  const handleOpenReturnModal = (originMov?: Movimentacao) => {
+    void refreshProductsFromDatabase();
+    setReturnError(null);
+    setReturnProductQuery('');
+    setReturnShowSuggestions(false);
+    setReturnSelectedProduct(null);
+    setReturnItemQuantity('1');
+
+    if (originMov) {
+      setReturnOriginMovId(originMov.id);
+      setReturnItens(originMov.itens.map((it) => ({ ...it })));
+      setReturnPlaca(originMov.placaVeiculo);
+      setReturnModelo(originMov.modeloVeiculo);
+      setReturnResponsavel(originMov.responsavel || '');
+      setReturnMecanico(originMov.mecanico || '');
+      setReturnObservacao('');
+    } else {
+      setReturnOriginMovId('');
+      setReturnItens([]);
+      setReturnPlaca('');
+      setReturnModelo('');
+      setReturnResponsavel('');
+      setReturnMecanico('');
+      setReturnObservacao('');
+    }
+
+    setIsReturnModalOpen(true);
+  };
+
+  const handleSelectReturnOrigin = (originId: string) => {
+    setReturnOriginMovId(originId);
+    setReturnError(null);
+    if (!originId) return;
+    const found = saidasDisponiveis.find((m) => m.id === originId);
+    if (found) {
+      setReturnItens(found.itens.map((it) => ({ ...it })));
+      setReturnPlaca(found.placaVeiculo);
+      setReturnModelo(found.modeloVeiculo);
+      setReturnResponsavel(found.responsavel || '');
+      setReturnMecanico(found.mecanico || '');
+    }
+  };
+
+  const handleAddReturnProduct = () => {
+    setReturnError(null);
+    if (!returnSelectedProduct) {
+      setReturnError('Selecione um produto cadastrado na lista para incluir na devolução.');
+      return;
+    }
+    const qty = Number(returnItemQuantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setReturnError('Informe uma quantidade devolvida maior que zero.');
+      return;
+    }
+    setReturnItens((prev) => {
+      const idx = prev.findIndex((it) => it.produtoId === returnSelectedProduct.id);
+      if (idx >= 0) {
+        return prev.map((it, i) =>
+          i === idx ? { ...it, quantidade: it.quantidade + qty } : it
+        );
+      }
+      return [
+        ...prev,
+        {
+          produtoId: returnSelectedProduct.id,
+          codigo: returnSelectedProduct.codigo,
+          descricao: returnSelectedProduct.descricao,
+          quantidade: qty,
+        },
+      ];
+    });
+    setReturnSelectedProduct(null);
+    setReturnProductQuery('');
+    setReturnShowSuggestions(false);
+    setReturnItemQuantity('1');
+  };
+
+  const handleUpdateReturnItemQuantity = (produtoId: string, val: string) => {
+    const parsed = Number(val);
+    setReturnItens((prev) =>
+      prev.map((it) =>
+        it.produtoId === produtoId
+          ? { ...it, quantidade: Number.isFinite(parsed) ? parsed : 0 }
+          : it
+      )
+    );
+    setReturnError(null);
+  };
+
+  const handleRemoveReturnItem = (produtoId: string) => {
+    setReturnItens((prev) => prev.filter((it) => it.produtoId !== produtoId));
+  };
+
+  const handleSaveReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingReturn) return;
+
+    if (returnItens.length === 0) {
+      setReturnError('Inclua pelo menos uma peça devolvida para registrar no histórico.');
+      return;
+    }
+    if (returnItens.some((it) => !Number.isFinite(it.quantidade) || it.quantidade <= 0)) {
+      setReturnError('Todas as peças devolvidas devem possuir quantidade maior que zero.');
+      return;
+    }
+
+    const cleanPlaca = returnPlaca.trim().toUpperCase();
+    const cleanModelo = returnModelo.trim();
+    if (!cleanPlaca) {
+      setReturnError('Informe a placa do veículo.');
+      return;
+    }
+    if (!cleanModelo) {
+      setReturnError('Informe o modelo do veículo.');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const devolucaoToSave: Movimentacao = {
+      id: `mov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      dataHora: now,
+      itens: returnItens.map((it) => ({ ...it })),
+      placaVeiculo: cleanPlaca,
+      modeloVeiculo: cleanModelo,
+      responsavel: returnResponsavel.trim(),
+      mecanico: returnMecanico.trim() || undefined,
+      tipo: 'devolucao',
+      origemMovimentacaoId: returnOriginMovId || undefined,
+      observacao: returnObservacao.trim() || undefined,
+      updatedAt: now,
+    };
+
+    setIsSavingReturn(true);
+    setReturnError(null);
+
+    try {
+      const client = await getSupabaseClient();
+      if (client) {
+        const payload = serializeMovimentacaoForSupabase(devolucaoToSave, now);
+        const { data, error } = await client
+          .from('movimentacoes')
+          .upsert(payload, { onConflict: 'id' })
+          .select('*')
+          .single();
+
+        if (error) {
+          setReturnError(`Erro ao registrar peça devolvida no Supabase: ${error.message}`);
+          return;
+        }
+
+        const persisted = data ? parseMovimentacaoFromSupabase(data) : devolucaoToSave;
+        setMovimentacoes((prev) => [persisted, ...prev.filter((m) => m.id !== persisted.id)]);
+      } else {
+        await fetch('/api/store/movimentacoes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ movimentacao: devolucaoToSave }),
+        });
+        setMovimentacoes((prev) => [
+          devolucaoToSave,
+          ...prev.filter((m) => m.id !== devolucaoToSave.id),
+        ]);
+      }
+
+      setIsReturnModalOpen(false);
+      setFeedbackMessage('Peça devolvida registrada no histórico e nos relatórios com sucesso!');
+      setTimeout(() => setFeedbackMessage(null), 4000);
+    } finally {
+      setIsSavingReturn(false);
+    }
+  };
+
   // Aplicação combinada ou independente de todos os filtros
   const filteredMovimentacoes = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -586,10 +790,15 @@ export const MovimentacoesView: React.FC = () => {
 
     return movimentacoes.filter((mov) => {
       if (q) {
+        const tipoTexto =
+          mov.tipo === 'devolucao' ? 'peca devolvida devolucao' : 'saida retirada';
         const matchesGeneral =
           mov.placaVeiculo.toLowerCase().includes(q) ||
           mov.modeloVeiculo.toLowerCase().includes(q) ||
           mov.responsavel.toLowerCase().includes(q) ||
+          (mov.mecanico || '').toLowerCase().includes(q) ||
+          (mov.observacao || '').toLowerCase().includes(q) ||
+          tipoTexto.includes(q) ||
           mov.itens.some(
             (it) =>
               it.codigo.toLowerCase().includes(q) || it.descricao.toLowerCase().includes(q)
@@ -1306,13 +1515,24 @@ export const MovimentacoesView: React.FC = () => {
       {/* Tabela de Movimentações */}
       <Card variant="glass" className="overflow-hidden">
         <CardHeader className="border-b border-slate-100 pb-3 bg-slate-50/50">
-          <div className="flex items-center justify-between">
-            <CardTitle className="text-base sm:text-lg text-slate-900">
-              Histórico de Movimentações
-            </CardTitle>
-            <span className="text-xs text-slate-500 font-mono">
-              {filteredMovimentacoes.length} registro(s)
-            </span>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <CardTitle className="text-base sm:text-lg text-slate-900">
+                Histórico de Movimentações
+              </CardTitle>
+              <span className="text-xs text-slate-500 font-mono">
+                {filteredMovimentacoes.length} registro(s)
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleOpenReturnModal()}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition-colors shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Peça Devolvida</span>
+            </button>
           </div>
         </CardHeader>
 
@@ -1345,90 +1565,405 @@ export const MovimentacoesView: React.FC = () => {
                     </td>
                   </tr>
                 ) : (
-                  filteredMovimentacoes.map((mov) => (
-                    <tr key={mov.id} className="hover:bg-slate-50/80 transition-colors align-top">
-                      {/* Data e Hora */}
-                      <td className="py-3.5 px-4 sm:px-5 font-mono text-xs text-slate-700 whitespace-nowrap">
-                        {formatDateTimeBR(mov.dataHora)}
-                      </td>
-
-                      {/* Produtos Movimentados */}
-                      <td className="py-3.5 px-4 sm:px-5">
-                        <div className="space-y-1.5">
-                          {mov.itens.map((item, idx) => (
-                            <div
-                              key={`${mov.id}-${item.produtoId}-${idx}`}
-                              className="flex items-center gap-2 text-xs bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5"
+                  filteredMovimentacoes.map((mov) => {
+                    const isDevolucao = mov.tipo === 'devolucao';
+                    return (
+                      <tr
+                        key={mov.id}
+                        className={`transition-colors align-top ${
+                          isDevolucao
+                            ? 'bg-emerald-50/35 hover:bg-emerald-50/60'
+                            : 'hover:bg-slate-50/80'
+                        }`}
+                      >
+                        {/* Data e Hora + Tipo */}
+                        <td className="py-3.5 px-4 sm:px-5 font-mono text-xs text-slate-700 whitespace-nowrap">
+                          <div className="space-y-1.5">
+                            <div>{formatDateTimeBR(mov.dataHora)}</div>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-sans font-bold uppercase tracking-wide border ${
+                                isDevolucao
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
                             >
-                              <span className="font-mono font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded shrink-0">
-                                {item.codigo}
-                              </span>
-                              <span className="text-slate-800 font-medium flex-1 min-w-0 break-words">
-                                {item.descricao}
-                              </span>
-                              <span className="font-mono font-bold text-slate-900 bg-white border border-slate-200 px-2 py-0.5 rounded shrink-0">
-                                Qtd: {item.quantidade}
-                              </span>
+                              {isDevolucao ? (
+                                <>
+                                  <RotateCcw className="w-2.5 h-2.5" />
+                                  <span>Peça Devolvida</span>
+                                </>
+                              ) : (
+                                <span>Saída</span>
+                              )}
+                            </span>
+                          </div>
+                        </td>
+
+                        {/* Produtos Movimentados */}
+                        <td className="py-3.5 px-4 sm:px-5">
+                          <div className="space-y-1.5">
+                            {mov.itens.map((item, idx) => (
+                              <div
+                                key={`${mov.id}-${item.produtoId}-${idx}`}
+                                className={`flex items-center gap-2 text-xs rounded-lg px-2.5 py-1.5 border ${
+                                  isDevolucao
+                                    ? 'bg-white border-emerald-200/80'
+                                    : 'bg-slate-50 border-slate-200/80'
+                                }`}
+                              >
+                                <span
+                                  className={`font-mono font-bold px-1.5 py-0.5 rounded shrink-0 border ${
+                                    isDevolucao
+                                      ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                                      : 'text-amber-800 bg-amber-50 border-amber-200'
+                                  }`}
+                                >
+                                  {item.codigo}
+                                </span>
+                                <span className="text-slate-800 font-medium flex-1 min-w-0 break-words">
+                                  {item.descricao}
+                                </span>
+                                <span
+                                  className={`font-mono font-bold bg-white border px-2 py-0.5 rounded shrink-0 ${
+                                    isDevolucao
+                                      ? 'text-emerald-800 border-emerald-200'
+                                      : 'text-slate-900 border-slate-200'
+                                  }`}
+                                >
+                                  {isDevolucao ? `Dev.: ${item.quantidade}` : `Qtd: ${item.quantidade}`}
+                                </span>
+                              </div>
+                            ))}
+                            {mov.observacao && (
+                              <p className="text-[11px] text-emerald-800 bg-emerald-50/70 border border-emerald-200/70 rounded-md px-2 py-1">
+                                <span className="font-semibold">Obs.:</span> {mov.observacao}
+                              </p>
+                            )}
+                          </div>
+                        </td>
+
+                        {/* Placa do Veículo */}
+                        <td className="py-3.5 px-4 sm:px-5 font-mono font-bold text-slate-900 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-xs">
+                            <Hash className="w-3 h-3 text-slate-500" />
+                            <span>{mov.placaVeiculo}</span>
+                          </span>
+                        </td>
+
+                        {/* Modelo do Veículo */}
+                        <td className="py-3.5 px-4 sm:px-5 text-slate-800 font-medium">
+                          {mov.modeloVeiculo}
+                        </td>
+
+                        {/* Responsável */}
+                        <td className="py-3.5 px-4 sm:px-5 text-slate-700 font-medium">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-1.5">
+                              <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span>{mov.responsavel || 'Não informado'}</span>
                             </div>
-                          ))}
-                        </div>
-                      </td>
+                            {mov.mecanico && (
+                              <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                                <Wrench className="w-3 h-3 text-slate-400 shrink-0" />
+                                <span>{mov.mecanico}</span>
+                              </div>
+                            )}
+                          </div>
+                        </td>
 
-                      {/* Placa do Veículo */}
-                      <td className="py-3.5 px-4 sm:px-5 font-mono font-bold text-slate-900 whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-xs">
-                          <Hash className="w-3 h-3 text-slate-500" />
-                          <span>{mov.placaVeiculo}</span>
-                        </span>
-                      </td>
+                        {/* Ações: Peça Devolvida / Editar / Excluir */}
+                        <td className="py-3.5 px-4 sm:px-5 text-right whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {!isDevolucao && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenReturnModal(mov)}
+                                className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 border border-transparent hover:border-emerald-200 transition-colors flex items-center gap-1 text-xs"
+                                title="Registrar peça devolvida desta saída"
+                                aria-label="Registrar peça devolvida"
+                              >
+                                <RotateCcw className="w-4 h-4" />
+                                <span className="hidden lg:inline font-medium">Peça Devolvida</span>
+                              </button>
+                            )}
 
-                      {/* Modelo do Veículo */}
-                      <td className="py-3.5 px-4 sm:px-5 text-slate-800 font-medium">
-                        {mov.modeloVeiculo}
-                      </td>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(mov)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors flex items-center gap-1 text-xs"
+                              title="Editar movimentação"
+                              aria-label="Editar movimentação"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                              <span className="hidden md:inline font-medium">Editar</span>
+                            </button>
 
-                      {/* Responsável */}
-                      <td className="py-3.5 px-4 sm:px-5 text-slate-700 font-medium">
-                        <div className="flex items-center gap-1.5">
-                          <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span>{mov.responsavel}</span>
-                        </div>
-                      </td>
-
-                      {/* Ações: Editar / Excluir */}
-                      <td className="py-3.5 px-4 sm:px-5 text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEdit(mov)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors flex items-center gap-1 text-xs"
-                            title="Editar movimentação"
-                            aria-label="Editar movimentação"
-                          >
-                            <Edit2 className="w-4 h-4" />
-                            <span className="hidden md:inline font-medium">Editar</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setDeletingMov(mov)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors flex items-center gap-1 text-xs"
-                            title="Excluir movimentação"
-                            aria-label="Excluir movimentação"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                            <span className="hidden md:inline font-medium">Excluir</span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                            <button
+                              type="button"
+                              onClick={() => setDeletingMov(mov)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors flex items-center gap-1 text-xs"
+                              title="Excluir movimentação"
+                              aria-label="Excluir movimentação"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                              <span className="hidden md:inline font-medium">Excluir</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
           </div>
         </CardContent>
       </Card>
+
+      {/* Modal de Registro de Peça Devolvida */}
+      <Modal
+        isOpen={isReturnModalOpen}
+        onClose={() => {
+          if (!isSavingReturn) setIsReturnModalOpen(false);
+        }}
+        title="Registrar Peça Devolvida"
+        description="Informe a(s) peça(s) devolvida(s) e os dados do veículo para registrar no histórico e nos relatórios."
+        maxWidth="xl"
+      >
+        <form onSubmit={handleSaveReturn} className="space-y-3" noValidate>
+          {returnError && (
+            <Alert type="error" onClose={() => setReturnError(null)}>
+              {returnError}
+            </Alert>
+          )}
+
+          {saidasDisponiveis.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Vincular a uma saída registrada <span className="font-normal text-slate-400">(opcional)</span>
+              </label>
+              <select
+                value={returnOriginMovId}
+                onChange={(e) => handleSelectReturnOrigin(e.target.value)}
+                className="w-full h-9 px-3 rounded-lg bg-slate-50 border border-slate-300 text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-emerald-500 focus:bg-white"
+              >
+                <option value="">Selecionar saída para preencher automaticamente...</option>
+                {saidasDisponiveis.map((s) => {
+                  const firstItem = s.itens[0];
+                  const resumoItem = firstItem
+                    ? `${firstItem.codigo} - ${firstItem.descricao}${s.itens.length > 1 ? ` (+${s.itens.length - 1})` : ''}`
+                    : 'Sem itens';
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {formatDateTimeBR(s.dataHora)} · {s.placaVeiculo} ({s.modeloVeiculo}) · {resumoItem}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
+
+          {/* Adicionar produto cadastrado */}
+          <div className="p-2.5 sm:p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+              <div className="sm:col-span-7 relative">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Adicionar Peça Devolvida
+                </label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    placeholder="Pesquisar produto por código ou descrição..."
+                    value={returnProductQuery}
+                    onFocus={() => setReturnShowSuggestions(true)}
+                    onChange={(e) => {
+                      setReturnProductQuery(e.target.value);
+                      setReturnSelectedProduct(null);
+                      setReturnShowSuggestions(true);
+                      if (returnError) setReturnError(null);
+                    }}
+                    className="w-full h-9 pl-9 pr-3 rounded-lg bg-white border border-slate-300 text-xs sm:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-emerald-500"
+                  />
+                  {returnShowSuggestions && !returnSelectedProduct && (
+                    <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-40 overflow-y-auto divide-y divide-slate-100">
+                      {returnMatchingProducts.length === 0 ? (
+                        <div className="p-3 text-xs text-slate-500 text-center">
+                          Nenhum produto cadastrado encontrado.
+                        </div>
+                      ) : (
+                        returnMatchingProducts.map((prod) => (
+                          <button
+                            key={prod.id}
+                            type="button"
+                            onClick={() => {
+                              setReturnSelectedProduct(prod);
+                              setReturnProductQuery(`${prod.codigo} - ${prod.descricao}`);
+                              setReturnShowSuggestions(false);
+                              setReturnError(null);
+                            }}
+                            className="w-full px-3 py-2 text-left hover:bg-emerald-50/70 transition-colors flex items-center justify-between gap-2"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-mono text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded shrink-0">
+                                {prod.codigo}
+                              </span>
+                              <span className="text-xs text-slate-800 font-medium truncate">
+                                {prod.descricao}
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-emerald-700 font-semibold shrink-0">
+                              Selecionar
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Qtd
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={returnItemQuantity}
+                  onChange={(e) => setReturnItemQuantity(e.target.value)}
+                  className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-mono font-semibold text-slate-900 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="sm:col-span-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleAddReturnProduct}
+                  leftIcon={<Plus className="w-3.5 h-3.5" />}
+                  className="w-full h-9 text-xs text-emerald-700 border-emerald-300 bg-white hover:bg-emerald-50 hover:text-emerald-800"
+                >
+                  Adicionar Peça
+                </Button>
+              </div>
+            </div>
+
+            {/* Lista de peças que estão sendo devolvidas */}
+            <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+              <div className="bg-emerald-50/60 px-3 py-1.5 border-b border-slate-200 flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-emerald-900 uppercase tracking-wider">
+                  Peças Devolvidas nesta Movimentação
+                </span>
+                <span className="text-[11px] font-mono text-emerald-700">
+                  {returnItens.length} item(ns)
+                </span>
+              </div>
+              {returnItens.length === 0 ? (
+                <div className="p-3 text-center text-xs text-slate-500">
+                  Selecione uma saída acima ou adicione os produtos devolvidos.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-32 overflow-y-auto">
+                  {returnItens.map((item) => (
+                    <div
+                      key={item.produtoId}
+                      className="px-3 py-1.5 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <span className="font-mono font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded shrink-0">
+                          {item.codigo}
+                        </span>
+                        <span className="text-slate-800 font-medium truncate">
+                          {item.descricao}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <label className="text-[11px] text-slate-500">Qtd:</label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={item.quantidade || ''}
+                          onChange={(e) =>
+                            handleUpdateReturnItemQuantity(item.produtoId, e.target.value)
+                          }
+                          className="w-16 h-7 px-2 rounded-md border border-slate-300 text-xs font-mono font-semibold text-slate-900 focus:outline-none focus:border-emerald-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveReturnItem(item.produtoId)}
+                          className="p-1 text-slate-400 hover:text-red-600 rounded transition-colors"
+                          title="Remover peça desta devolução"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Dados do Veículo e Responsáveis */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Input
+              label="Placa do Veículo"
+              placeholder="Ex: ABC-1D23"
+              value={returnPlaca}
+              onChange={(e) => setReturnPlaca(e.target.value.toUpperCase())}
+              required
+            />
+            <Input
+              label="Modelo do Veículo"
+              placeholder="Ex: Sprinter 416 / VW Delivery"
+              value={returnModelo}
+              onChange={(e) => setReturnModelo(e.target.value)}
+              required
+            />
+            <Input
+              label="Vendedor (opcional)"
+              placeholder="Nome do vendedor"
+              value={returnResponsavel}
+              onChange={(e) => setReturnResponsavel(e.target.value)}
+            />
+            <Input
+              label="Mecânico (opcional)"
+              placeholder="Nome do mecânico"
+              value={returnMecanico}
+              onChange={(e) => setReturnMecanico(e.target.value)}
+            />
+          </div>
+
+          <Input
+            label="Observação da Devolução (opcional)"
+            placeholder="Ex: Peça não aplicada / sobrou na manutenção"
+            value={returnObservacao}
+            onChange={(e) => setReturnObservacao(e.target.value)}
+          />
+
+          <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setIsReturnModalOpen(false)}
+              disabled={isSavingReturn}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              isLoading={isSavingReturn}
+              leftIcon={<RotateCcw className="w-4 h-4" />}
+            >
+              Confirmar Devolução
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Modal de Confirmação de Exclusão */}
       <Modal

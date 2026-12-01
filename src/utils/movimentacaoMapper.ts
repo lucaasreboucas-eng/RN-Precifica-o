@@ -4,6 +4,9 @@ interface MovimentacaoMetaEntry {
   _movMeta: true;
   mecanico?: string;
   quemPegou?: 'vendedor' | 'mecanico' | '';
+  tipo?: 'saida' | 'devolucao';
+  origemMovimentacaoId?: string;
+  observacao?: string;
 }
 
 const isMetaEntry = (entry: any): entry is MovimentacaoMetaEntry => {
@@ -27,6 +30,10 @@ export const parseMovimentacaoFromSupabase = (row: any): Movimentacao => {
     rawQuemPegou === 'vendedor' || rawQuemPegou === 'mecanico' ? rawQuemPegou : '';
 
   const rawMecanico = row?.mecanico ?? metaEntry?.mecanico ?? '';
+  const rawTipo = row?.tipo ?? metaEntry?.tipo ?? 'saida';
+  const tipo: 'saida' | 'devolucao' = rawTipo === 'devolucao' ? 'devolucao' : 'saida';
+  const rawOrigem = row?.origem_movimentacao_id ?? metaEntry?.origemMovimentacaoId ?? '';
+  const rawObs = row?.observacao ?? metaEntry?.observacao ?? '';
 
   return {
     id: String(row.id),
@@ -37,6 +44,9 @@ export const parseMovimentacaoFromSupabase = (row: any): Movimentacao => {
     responsavel: String(row.responsavel || ''),
     mecanico: typeof rawMecanico === 'string' && rawMecanico ? rawMecanico : undefined,
     quemPegou,
+    tipo,
+    origemMovimentacaoId: typeof rawOrigem === 'string' && rawOrigem ? rawOrigem : undefined,
+    observacao: typeof rawObs === 'string' && rawObs ? rawObs : undefined,
     updatedAt: row.updated_at || undefined,
   };
 };
@@ -46,7 +56,17 @@ export const serializeMovimentacaoForSupabase = (mov: Movimentacao, nowIso: stri
     ? mov.itens.filter((it: any) => it && !isMetaEntry(it))
     : [];
 
-  const hasMeta = Boolean((mov.mecanico && mov.mecanico.trim()) || mov.quemPegou);
+  const isDevolucao = mov.tipo === 'devolucao';
+  const hasObs = Boolean(mov.observacao && mov.observacao.trim());
+  const hasOrigem = Boolean(mov.origemMovimentacaoId && mov.origemMovimentacaoId.trim());
+  const hasMeta = Boolean(
+    (mov.mecanico && mov.mecanico.trim()) ||
+      mov.quemPegou ||
+      isDevolucao ||
+      hasObs ||
+      hasOrigem
+  );
+
   const itensPayload: Array<MovimentacaoItem | MovimentacaoMetaEntry> = hasMeta
     ? [
         ...cleanItens,
@@ -54,6 +74,9 @@ export const serializeMovimentacaoForSupabase = (mov: Movimentacao, nowIso: stri
           _movMeta: true,
           mecanico: mov.mecanico?.trim() || '',
           quemPegou: mov.quemPegou || '',
+          ...(isDevolucao ? { tipo: 'devolucao' as const } : {}),
+          ...(hasOrigem ? { origemMovimentacaoId: mov.origemMovimentacaoId?.trim() } : {}),
+          ...(hasObs ? { observacao: mov.observacao?.trim() } : {}),
         },
       ]
     : cleanItens;

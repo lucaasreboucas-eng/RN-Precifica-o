@@ -22,5 +22,8 @@ export interface Movimentacao {
   responsavel: string;
   mecanico?: string;
   quemPegou?: 'vendedor' | 'mecanico' | '';
+  tipo?: 'saida' | 'devolucao';
+  origemMovimentacaoId?: string;
+  observacao?: string;
   updatedAt?: string;
 }

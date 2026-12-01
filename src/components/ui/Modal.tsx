@@ -52,7 +52,7 @@ export const Modal: React.FC<ModalProps> = ({
   const isDark = variant === 'dark';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-start justify-center p-3 sm:p-6 overflow-y-auto">
       {/* Backdrop */}
       <div
         className={`fixed inset-0 ${
@@ -67,7 +67,7 @@ export const Modal: React.FC<ModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? 'modal-title' : undefined}
-        className={`relative w-full ${maxWidthClasses[maxWidth]} ${
+        className={`relative my-auto w-full ${maxWidthClasses[maxWidth]} max-h-[calc(100vh-1.5rem)] sm:max-h-[calc(100vh-3rem)] flex flex-col ${
           isDark
             ? 'bg-gradient-to-b from-[#0F1E38] to-[#0A1324] border border-amber-500/25 shadow-2xl shadow-black/80 text-slate-100'
             : 'bg-white border border-slate-200/90 shadow-xl text-slate-800'
@@ -75,7 +75,7 @@ export const Modal: React.FC<ModalProps> = ({
       >
         {/* Header */}
         <div
-          className={`flex items-start justify-between p-6 pb-4 ${
+          className={`flex items-start justify-between p-4 sm:p-6 pb-3 sm:pb-4 shrink-0 ${
             isDark ? 'border-b border-slate-800/80' : 'border-b border-slate-100'
           }`}
         >
@@ -114,7 +114,7 @@ export const Modal: React.FC<ModalProps> = ({
         </div>
 
         {/* Content */}
-        <div className="p-6">{children}</div>
+        <div className="p-4 sm:p-6 overflow-y-auto flex-1 min-h-0">{children}</div>
       </div>
     </div>
   );

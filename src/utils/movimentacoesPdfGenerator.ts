@@ -151,28 +151,57 @@ export function generateRelatorioMovimentacoesPdf(
   }
 
   // Highlight badge on the right (Amber-100 / Amber-500)
-  const totalPecasGeral = movimentacoes.reduce(
-    (sum, m) =>
-      sum + (m.itens || []).reduce((acc, it) => acc + (Number(it.quantidade) || 0), 0),
-    0
-  );
+  const totalPecasSaidas = movimentacoes
+    .filter((m) => m.tipo !== 'devolucao')
+    .reduce(
+      (sum, m) =>
+        sum + (m.itens || []).reduce((acc, it) => acc + (Number(it.quantidade) || 0), 0),
+      0
+    );
+  const totalPecasDevolvidas = movimentacoes
+    .filter((m) => m.tipo === 'devolucao')
+    .reduce(
+      (sum, m) =>
+        sum + (m.itens || []).reduce((acc, it) => acc + (Number(it.quantidade) || 0), 0),
+      0
+    );
 
-  doc.setFillColor(254, 243, 199); // Amber-100
-  doc.setDrawColor(245, 158, 11); // Amber-500
   const badgeBoxY = currentY + (infoBoxHeight - 14) / 2;
-  doc.roundedRect(pageWidth - 58, badgeBoxY, 40, 14, 2, 2, 'FD');
-  doc.setFontSize(7.5);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(180, 83, 9); // Amber-700
-  doc.text('TOTAL DE PEÇAS', pageWidth - 38, badgeBoxY + 5, { align: 'center' });
-  doc.setFontSize(10);
-  doc.setTextColor(146, 64, 14); // Amber-800
-  doc.text(String(totalPecasGeral), pageWidth - 38, badgeBoxY + 11, { align: 'center' });
+  if (totalPecasDevolvidas > 0) {
+    doc.setFillColor(254, 243, 199); // Amber-100
+    doc.setDrawColor(245, 158, 11); // Amber-500
+    doc.roundedRect(pageWidth - 70, badgeBoxY, 52, 14, 2, 2, 'FD');
+    doc.setFontSize(7);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(180, 83, 9);
+    doc.text('SAÍDAS / DEVOLVIDAS', pageWidth - 44, badgeBoxY + 5, { align: 'center' });
+    doc.setFontSize(9);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `${totalPecasSaidas} saídas  |  ${totalPecasDevolvidas} dev.`,
+      pageWidth - 44,
+      badgeBoxY + 11,
+      { align: 'center' }
+    );
+  } else {
+    doc.setFillColor(254, 243, 199); // Amber-100
+    doc.setDrawColor(245, 158, 11); // Amber-500
+    doc.roundedRect(pageWidth - 58, badgeBoxY, 40, 14, 2, 2, 'FD');
+    doc.setFontSize(7.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(180, 83, 9); // Amber-700
+    doc.text('TOTAL DE PEÇAS', pageWidth - 38, badgeBoxY + 5, { align: 'center' });
+    doc.setFontSize(10);
+    doc.setTextColor(146, 64, 14); // Amber-800
+    doc.text(String(totalPecasSaidas), pageWidth - 38, badgeBoxY + 11, { align: 'center' });
+  }
 
   currentY += infoBoxHeight + 8;
 
   // 3. Listagem Sequencial das Movimentações Selecionadas
   movimentacoes.forEach((mov, idx) => {
+    const isDevolucao = mov.tipo === 'devolucao';
+
     // Garante espaço mínimo para o cabeçalho da movimentação + tabela inicial sem quebrar órfão
     if (currentY > pageHeight - 62) {
       doc.addPage();
@@ -182,9 +211,13 @@ export function generateRelatorioMovimentacoesPdf(
     // Título sequencial da movimentação
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10.5);
-    doc.setTextColor(15, 23, 42); // Slate-900
+    if (isDevolucao) {
+      doc.setTextColor(4, 120, 87); // Emerald-700
+    } else {
+      doc.setTextColor(15, 23, 42); // Slate-900
+    }
     doc.text(
-      `MOVIMENTAÇÃO #${idx + 1} — ${formatDateTimeBR(mov.dataHora)}`,
+      `MOVIMENTAÇÃO #${idx + 1} (${isDevolucao ? 'PEÇA DEVOLVIDA' : 'SAÍDA'}) — ${formatDateTimeBR(mov.dataHora)}`,
       14,
       currentY
     );
@@ -205,46 +238,72 @@ export function generateRelatorioMovimentacoesPdf(
     const mecanicoDisplay =
       mov.quemPegou === 'mecanico' ? `${mecanicoNome} (Pegou a peça)` : mecanicoNome;
 
-    // Tabela de identificação (Data/Hora, Placa, Modelo, Quem pegou, Vendedor, Mecânico)
+    const metadataBody: any[] = [
+      [
+        { content: 'Data e Hora', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
+        { content: formatDateTimeBR(mov.dataHora), styles: { fontStyle: 'bold', textColor: [15, 23, 42] } },
+        { content: 'Tipo', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
+        {
+          content: isDevolucao ? 'Peça Devolvida' : 'Saída de Peça',
+          styles: isDevolucao
+            ? { fontStyle: 'bold', textColor: [6, 95, 70], fillColor: [209, 250, 229] }
+            : { fontStyle: 'bold', textColor: [146, 64, 14], fillColor: [254, 243, 199] },
+        },
+      ],
+      [
+        { content: 'Placa do Veículo', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
+        { content: mov.placaVeiculo || 'Não informada', styles: { fontStyle: 'bold', textColor: [180, 83, 9] } },
+        { content: 'Modelo do Veículo', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
+        { content: mov.modeloVeiculo || 'Não informado', styles: { textColor: [15, 23, 42] } },
+      ],
+      [
+        { content: 'Vendedor', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
+        {
+          content: vendedorDisplay,
+          styles:
+            mov.quemPegou === 'vendedor'
+              ? { fontStyle: 'bold', textColor: [146, 64, 14], fillColor: [254, 243, 199] }
+              : { fontStyle: 'bold', textColor: [15, 23, 42] },
+        },
+        { content: 'Mecânico', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
+        {
+          content: mecanicoDisplay,
+          styles:
+            mov.quemPegou === 'mecanico'
+              ? { fontStyle: 'bold', textColor: [146, 64, 14], fillColor: [254, 243, 199] }
+              : { fontStyle: 'bold', textColor: [15, 23, 42] },
+        },
+      ],
+    ];
+
+    if (!isDevolucao || mov.quemPegou) {
+      metadataBody.push([
+        { content: 'Quem Pegou a Peça', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
+        {
+          content: quemPegouLabel,
+          colSpan: mov.observacao ? 1 : 3,
+          styles: mov.quemPegou
+            ? { fontStyle: 'bold', textColor: [146, 64, 14], fillColor: [254, 243, 199] }
+            : { textColor: [100, 116, 139] },
+        },
+        ...(mov.observacao
+          ? [
+              { content: 'Observação', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
+              { content: mov.observacao, styles: { textColor: [6, 95, 70] } },
+            ]
+          : []),
+      ]);
+    } else if (mov.observacao) {
+      metadataBody.push([
+        { content: 'Observação', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
+        { content: mov.observacao, colSpan: 3, styles: { textColor: [6, 95, 70] } },
+      ]);
+    }
+
+    // Tabela de identificação
     autoTable(doc, {
       startY: currentY,
-      body: [
-        [
-          { content: 'Data e Hora', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
-          { content: formatDateTimeBR(mov.dataHora), styles: { fontStyle: 'bold', textColor: [15, 23, 42] } },
-          { content: 'Placa do Veículo', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
-          { content: mov.placaVeiculo || 'Não informada', styles: { fontStyle: 'bold', textColor: [180, 83, 9] } },
-        ],
-        [
-          { content: 'Modelo do Veículo', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
-          { content: mov.modeloVeiculo || 'Não informado', styles: { textColor: [15, 23, 42] } },
-          { content: 'Quem Pegou a Peça', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
-          {
-            content: quemPegouLabel,
-            styles: mov.quemPegou
-              ? { fontStyle: 'bold', textColor: [146, 64, 14], fillColor: [254, 243, 199] }
-              : { textColor: [100, 116, 139] },
-          },
-        ],
-        [
-          { content: 'Vendedor', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
-          {
-            content: vendedorDisplay,
-            styles:
-              mov.quemPegou === 'vendedor'
-                ? { fontStyle: 'bold', textColor: [146, 64, 14], fillColor: [254, 243, 199] }
-                : { fontStyle: 'bold', textColor: [15, 23, 42] },
-          },
-          { content: 'Mecânico', styles: { fontStyle: 'bold', textColor: [100, 116, 139], fillColor: [248, 250, 252] } },
-          {
-            content: mecanicoDisplay,
-            styles:
-              mov.quemPegou === 'mecanico'
-                ? { fontStyle: 'bold', textColor: [146, 64, 14], fillColor: [254, 243, 199] }
-                : { fontStyle: 'bold', textColor: [15, 23, 42] },
-          },
-        ],
-      ] as any,
+      body: metadataBody,
       theme: 'grid',
       styles: {
         fontSize: 8.5,
@@ -275,7 +334,13 @@ export function generateRelatorioMovimentacoesPdf(
 
     autoTable(doc, {
       startY: currentY,
-      head: [['Código do Produto', 'Descrição do Produto', 'Quantidade Retirada']],
+      head: [
+        [
+          'Código do Produto',
+          'Descrição do Produto',
+          isDevolucao ? 'Quantidade Devolvida' : 'Quantidade Retirada',
+        ],
+      ],
       body: productRows.length > 0 ? productRows : [['—', 'Nenhum produto registrado', '0']],
       foot: [
         [
@@ -284,23 +349,32 @@ export function generateRelatorioMovimentacoesPdf(
             styles: { halign: 'left', fontStyle: 'bold' },
           },
           {
-            content: 'TOTAL DE PEÇAS RETIRADAS:',
+            content: isDevolucao
+              ? 'TOTAL DE PEÇAS DEVOLVIDAS:'
+              : 'TOTAL DE PEÇAS RETIRADAS:',
             styles: { halign: 'right', fontStyle: 'bold' },
           },
           {
             content: String(totalQtdMov),
-            styles: {
-              halign: 'center',
-              fontStyle: 'bold',
-              fillColor: [254, 243, 199],
-              textColor: [146, 64, 14],
-            },
+            styles: isDevolucao
+              ? {
+                  halign: 'center',
+                  fontStyle: 'bold',
+                  fillColor: [209, 250, 229],
+                  textColor: [6, 95, 70],
+                }
+              : {
+                  halign: 'center',
+                  fontStyle: 'bold',
+                  fillColor: [254, 243, 199],
+                  textColor: [146, 64, 14],
+                },
           },
         ],
       ],
       theme: 'striped',
       headStyles: {
-        fillColor: [30, 41, 59],
+        fillColor: isDevolucao ? [6, 95, 70] : [30, 41, 59],
         textColor: [255, 255, 255],
         fontSize: 8.5,
         fontStyle: 'bold',
