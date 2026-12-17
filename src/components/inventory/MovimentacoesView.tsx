@@ -15,6 +15,7 @@ import {
   FilterX,
   Wrench,
   RotateCcw,
+  AlertTriangle,
 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
@@ -56,6 +57,45 @@ const getLocalDateYMD = (iso: string): string => {
     return '';
   }
 };
+
+const normalizePlaca = (placa: string): string =>
+  placa.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+const formatQuemRetirouMov = (mov: Movimentacao): string => {
+  const vendedor = mov.responsavel?.trim();
+  const mecanico = mov.mecanico?.trim();
+  const partes: string[] = [];
+
+  if (mov.quemPegou === 'vendedor') {
+    partes.push(vendedor ? `Retirado por Vendedor (${vendedor})` : 'Retirado por Vendedor');
+    if (mecanico) partes.push(`Mecânico: ${mecanico}`);
+  } else if (mov.quemPegou === 'mecanico') {
+    partes.push(mecanico ? `Retirado por Mecânico (${mecanico})` : 'Retirado por Mecânico');
+    if (vendedor) partes.push(`Vendedor: ${vendedor}`);
+  } else {
+    if (vendedor) partes.push(`Vendedor: ${vendedor}`);
+    if (mecanico) partes.push(`Mecânico: ${mecanico}`);
+  }
+
+  return partes.length > 0 ? partes.join(' · ') : 'Responsável não informado';
+};
+
+interface DuplicateExitRecord {
+  movId: string;
+  dataHora: string;
+  quantidade: number;
+  quemRetirou: string;
+}
+
+interface DuplicateProductAlert {
+  produtoId: string;
+  codigo: string;
+  descricao: string;
+  totalSaido: number;
+  totalDevolvido: number;
+  saldoEmAberto: number;
+  saidasAnteriores: DuplicateExitRecord[];
+}
 
 export const MovimentacoesView: React.FC = () => {
   // Movimentações registradas
@@ -109,6 +149,7 @@ export const MovimentacoesView: React.FC = () => {
   const [modalSelectedProduct, setModalSelectedProduct] = useState<Produto | null>(null);
   const [modalQuantity, setModalQuantity] = useState<string>('1');
   const [modalError, setModalError] = useState<string | null>(null);
+  const [isDuplicateConfirmOpen, setIsDuplicateConfirmOpen] = useState(false);
 
   // Modal de Registro de Peça Devolvida
   const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
@@ -282,6 +323,7 @@ export const MovimentacoesView: React.FC = () => {
     setMecanico('');
     setQuemPegou('');
     setFormErrors({});
+    setIsDuplicateConfirmOpen(false);
   };
 
   const handleOpenCreate = () => {
@@ -306,6 +348,7 @@ export const MovimentacoesView: React.FC = () => {
     setMecanico(mov.mecanico || '');
     setQuemPegou(mov.quemPegou || '');
     setFormErrors({});
+    setIsDuplicateConfirmOpen(false);
     setViewMode('form');
   };
 
@@ -332,6 +375,96 @@ export const MovimentacoesView: React.FC = () => {
       (p) => p.codigo.toLowerCase().includes(q) || p.descricao.toLowerCase().includes(q)
     );
   }, [modalProductSearch, produtosCadastrados]);
+
+  const isEditingDevolucao = editingMov?.tipo === 'devolucao';
+
+  // Verificação de saldo em aberto (Saídas - Devoluções > 0) para a mesma placa e peça
+  const checkDuplicateForProduct = useCallback(
+    (prod: { produtoId: string; codigo: string; descricao: string }): DuplicateProductAlert | null => {
+      if (isEditingDevolucao) return null;
+      const targetPlaca = normalizePlaca(placaVeiculo);
+      if (!targetPlaca) return null;
+
+      const targetCodigo = prod.codigo.trim().toUpperCase();
+      let totalSaido = 0;
+      let totalDevolvido = 0;
+      const saidasAnteriores: DuplicateExitRecord[] = [];
+
+      for (const mov of movimentacoes) {
+        if (editingMov && mov.id === editingMov.id) continue;
+        if (normalizePlaca(mov.placaVeiculo) !== targetPlaca) continue;
+
+        const matchedItems = mov.itens.filter(
+          (it) =>
+            it.produtoId === prod.produtoId ||
+            (targetCodigo !== '' && it.codigo.trim().toUpperCase() === targetCodigo)
+        );
+        if (matchedItems.length === 0) continue;
+
+        const qtyInMov = matchedItems.reduce(
+          (sum, it) => sum + (Number.isFinite(it.quantidade) ? it.quantidade : 0),
+          0
+        );
+        if (qtyInMov <= 0) continue;
+
+        if (mov.tipo === 'devolucao') {
+          totalDevolvido += qtyInMov;
+        } else {
+          totalSaido += qtyInMov;
+          saidasAnteriores.push({
+            movId: mov.id,
+            dataHora: mov.dataHora,
+            quantidade: qtyInMov,
+            quemRetirou: formatQuemRetirouMov(mov),
+          });
+        }
+      }
+
+      const saldoEmAberto = totalSaido - totalDevolvido;
+      if (saldoEmAberto <= 0 || saidasAnteriores.length === 0) return null;
+
+      saidasAnteriores.sort(
+        (a, b) => new Date(b.dataHora).getTime() - new Date(a.dataHora).getTime()
+      );
+
+      return {
+        produtoId: prod.produtoId,
+        codigo: prod.codigo,
+        descricao: prod.descricao,
+        totalSaido,
+        totalDevolvido,
+        saldoEmAberto,
+        saidasAnteriores,
+      };
+    },
+    [isEditingDevolucao, placaVeiculo, movimentacoes, editingMov]
+  );
+
+  const selectedProductDuplicateAlert = useMemo(() => {
+    if (!selectedProduct) return null;
+    return checkDuplicateForProduct({
+      produtoId: selectedProduct.id,
+      codigo: selectedProduct.codigo,
+      descricao: selectedProduct.descricao,
+    });
+  }, [selectedProduct, checkDuplicateForProduct]);
+
+  const itemsDuplicateAlerts = useMemo(() => {
+    const alerts: DuplicateProductAlert[] = [];
+    for (const item of itensMovimentacao) {
+      const alert = checkDuplicateForProduct(item);
+      if (alert) alerts.push(alert);
+    }
+    return alerts;
+  }, [itensMovimentacao, checkDuplicateForProduct]);
+
+  const duplicateAlertByProductId = useMemo(() => {
+    const map = new Map<string, DuplicateProductAlert>();
+    for (const alert of itemsDuplicateAlerts) {
+      map.set(alert.produtoId, alert);
+    }
+    return map;
+  }, [itemsDuplicateAlerts]);
 
   const addProductItemToList = (prod: Produto, qtyNum: number) => {
     setItensMovimentacao((prev) => {
@@ -434,36 +567,13 @@ export const MovimentacoesView: React.FC = () => {
     setItensMovimentacao((prev) => prev.filter((it) => it.produtoId !== produtoId));
   };
 
-  const handleSaveMovimentacao = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeSaveMovimentacao = async () => {
     if (isSaving) return;
-
-    const errors: typeof formErrors = {};
-    if (itensMovimentacao.length === 0) {
-      errors.itens = 'Adicione pelo menos um produto cadastrado à movimentação.';
-    } else if (itensMovimentacao.some((it) => !Number.isFinite(it.quantidade) || it.quantidade <= 0)) {
-      errors.itens = 'Todos os produtos devem possuir quantidade maior que zero.';
-    }
 
     const cleanPlaca = placaVeiculo.trim().toUpperCase();
     const cleanModelo = modeloVeiculo.trim();
     const cleanResponsavel = responsavel.trim();
     const cleanMecanico = mecanico.trim();
-
-    if (!cleanPlaca) {
-      errors.placaVeiculo = 'Informe a placa do veículo.';
-    }
-    if (!cleanModelo) {
-      errors.modeloVeiculo = 'Informe o modelo do veículo.';
-    }
-
-    if (Object.keys(errors).length > 0) {
-      setFormErrors({
-        ...errors,
-        general: 'Verifique os campos obrigatórios antes de salvar a movimentação.',
-      });
-      return;
-    }
 
     const now = new Date().toISOString();
     const movToSave: Movimentacao = editingMov
@@ -543,6 +653,43 @@ export const MovimentacoesView: React.FC = () => {
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const handleSaveMovimentacao = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSaving) return;
+
+    const errors: typeof formErrors = {};
+    if (itensMovimentacao.length === 0) {
+      errors.itens = 'Adicione pelo menos um produto cadastrado à movimentação.';
+    } else if (itensMovimentacao.some((it) => !Number.isFinite(it.quantidade) || it.quantidade <= 0)) {
+      errors.itens = 'Todos os produtos devem possuir quantidade maior que zero.';
+    }
+
+    const cleanPlaca = placaVeiculo.trim().toUpperCase();
+    const cleanModelo = modeloVeiculo.trim();
+
+    if (!cleanPlaca) {
+      errors.placaVeiculo = 'Informe a placa do veículo.';
+    }
+    if (!cleanModelo) {
+      errors.modeloVeiculo = 'Informe o modelo do veículo.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setFormErrors({
+        ...errors,
+        general: 'Verifique os campos obrigatórios antes de salvar a movimentação.',
+      });
+      return;
+    }
+
+    if (!isEditingDevolucao && itemsDuplicateAlerts.length > 0) {
+      setIsDuplicateConfirmOpen(true);
+      return;
+    }
+
+    await executeSaveMovimentacao();
   };
 
   const handleConfirmDelete = async () => {
@@ -1010,31 +1157,79 @@ export const MovimentacoesView: React.FC = () => {
 
               {/* Exibição do produto selecionado (Código e Descrição) */}
               {selectedProduct && (
-                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="font-mono text-xs font-bold text-amber-800 bg-white border border-amber-300 px-2.5 py-1 rounded-md shrink-0">
-                      {selectedProduct.codigo}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">
-                        Produto Selecionado
-                      </p>
-                      <p className="text-sm font-semibold text-slate-900 truncate">
-                        {selectedProduct.descricao}
-                      </p>
+                <div className="space-y-2.5">
+                  <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="font-mono text-xs font-bold text-amber-800 bg-white border border-amber-300 px-2.5 py-1 rounded-md shrink-0">
+                        {selectedProduct.codigo}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[11px] uppercase tracking-wider text-amber-700 font-semibold">
+                          Produto Selecionado
+                        </p>
+                        <p className="text-sm font-semibold text-slate-900 truncate">
+                          {selectedProduct.descricao}
+                        </p>
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedProduct(null);
+                        setProductSearchQuery('');
+                      }}
+                      className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-100 transition-colors"
+                      title="Remover seleção"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedProduct(null);
-                      setProductSearchQuery('');
-                    }}
-                    className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-100 transition-colors"
-                    title="Remover seleção"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+
+                  {selectedProductDuplicateAlert && (
+                    <div className="p-3.5 rounded-xl bg-amber-50 border-2 border-amber-400 text-amber-950 space-y-2 shadow-sm">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="text-xs sm:text-sm font-bold text-amber-900">
+                            Atenção: esta peça já possui saída em aberto para a placa{' '}
+                            <span className="font-mono underline">{placaVeiculo.trim().toUpperCase()}</span>
+                          </p>
+                          <p className="text-xs text-amber-800">
+                            Total já retirado: <strong>{selectedProductDuplicateAlert.totalSaido}</strong>
+                            {selectedProductDuplicateAlert.totalDevolvido > 0 && (
+                              <>
+                                {' '}
+                                · Devolvido: <strong>{selectedProductDuplicateAlert.totalDevolvido}</strong>
+                              </>
+                            )}{' '}
+                            · Saldo em aberto:{' '}
+                            <strong>{selectedProductDuplicateAlert.saldoEmAberto}</strong>
+                          </p>
+                          <div className="pt-1 space-y-1">
+                            {selectedProductDuplicateAlert.saidasAnteriores.slice(0, 3).map((rec) => (
+                              <div
+                                key={rec.movId}
+                                className="text-[11px] bg-white/80 border border-amber-200 rounded-lg px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
+                              >
+                                <span className="font-mono font-semibold text-amber-900">
+                                  {formatDateTimeBR(rec.dataHora)}
+                                </span>
+                                <span className="font-semibold text-slate-800">
+                                  Qtd saída: {rec.quantidade}
+                                </span>
+                                <span className="text-slate-700">{rec.quemRetirou}</span>
+                              </div>
+                            ))}
+                            {selectedProductDuplicateAlert.saidasAnteriores.length > 3 && (
+                              <p className="text-[11px] text-amber-800 font-medium">
+                                + {selectedProductDuplicateAlert.saidasAnteriores.length - 3} saída(s) anterior(es) para este veículo.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1067,15 +1262,30 @@ export const MovimentacoesView: React.FC = () => {
                           </td>
                         </tr>
                       ) : (
-                        itensMovimentacao.map((item) => (
-                          <tr key={item.produtoId} className="hover:bg-slate-50/60">
+                        itensMovimentacao.map((item) => {
+                          const itemAlert = duplicateAlertByProductId.get(item.produtoId);
+                          return (
+                          <tr
+                            key={item.produtoId}
+                            className={itemAlert ? 'bg-amber-50/60 hover:bg-amber-50/80' : 'hover:bg-slate-50/60'}
+                          >
                             <td className="py-3 px-4 font-mono font-bold text-slate-900">
                               <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-xs">
                                 {item.codigo}
                               </span>
                             </td>
                             <td className="py-3 px-4 text-slate-800 font-medium">
-                              {item.descricao}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span>{item.descricao}</span>
+                                {itemAlert && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-100 text-amber-900 border border-amber-300">
+                                    <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                                    <span>
+                                      Já saiu p/ {placaVeiculo.trim().toUpperCase()} (Em aberto: {itemAlert.saldoEmAberto})
+                                    </span>
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="py-3 px-4">
                               <input
@@ -1104,7 +1314,8 @@ export const MovimentacoesView: React.FC = () => {
                               </button>
                             </td>
                           </tr>
-                        ))
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -1223,6 +1434,86 @@ export const MovimentacoesView: React.FC = () => {
               </div>
             </CardContent>
           </Card>
+
+          {/* Alerta preventivo consolidado de saída duplicada (quando placa e peças já têm saída em aberto) */}
+          {itemsDuplicateAlerts.length > 0 && (
+            <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 space-y-3 shadow-sm">
+              <div className="flex items-start gap-3">
+                <div className="w-8 h-8 rounded-lg bg-amber-100 border border-amber-300 flex items-center justify-center text-amber-700 shrink-0 mt-0.5">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <h4 className="text-sm font-bold text-amber-950">
+                    Alerta de possível saída duplicada para a placa{' '}
+                    <span className="font-mono underline">{placaVeiculo.trim().toUpperCase()}</span>
+                  </h4>
+                  <p className="text-xs text-amber-900">
+                    {itemsDuplicateAlerts.length === 1
+                      ? 'A peça abaixo já possui saída anterior em aberto (saídas maiores que devoluções) para este veículo:'
+                      : 'As peças abaixo já possuem saídas anteriores em aberto (saídas maiores que devoluções) para este veículo:'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {itemsDuplicateAlerts.map((alert) => (
+                  <div
+                    key={alert.produtoId}
+                    className="rounded-xl bg-white/90 border border-amber-300 p-3 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded shrink-0">
+                          {alert.codigo}
+                        </span>
+                        <span className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
+                          {alert.descricao}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200">
+                          Já saiu: {alert.totalSaido}
+                        </span>
+                        {alert.totalDevolvido > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                            Devolvido: {alert.totalDevolvido}
+                          </span>
+                        )}
+                        <span className="px-2 py-0.5 rounded bg-amber-200/80 text-amber-950 border border-amber-300">
+                          Em aberto: {alert.saldoEmAberto}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        Últimas saídas registradas para esta placa:
+                      </p>
+                      {alert.saidasAnteriores.slice(0, 5).map((rec) => (
+                        <div
+                          key={rec.movId}
+                          className="text-xs bg-amber-50/50 border border-amber-200/80 rounded-lg px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1"
+                        >
+                          <span className="font-mono font-semibold text-slate-800">
+                            {formatDateTimeBR(rec.dataHora)}
+                          </span>
+                          <span className="font-semibold text-amber-900">
+                            Qtd saída: {rec.quantidade}
+                          </span>
+                          <span className="text-slate-700">{rec.quemRetirou}</span>
+                        </div>
+                      ))}
+                      {alert.saidasAnteriores.length > 5 && (
+                        <p className="text-[11px] text-amber-800 font-medium">
+                          + {alert.saidasAnteriores.length - 5} outro(s) registro(s) de saída anterior(es).
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* 1.4. Botões de ação na parte inferior */}
           <div className="flex items-center justify-end gap-3 pt-2">
@@ -1367,6 +1658,99 @@ export const MovimentacoesView: React.FC = () => {
                 onClick={() => setIsProductModalOpen(false)}
               >
                 Fechar
+              </Button>
+            </div>
+          </div>
+        </Modal>
+
+        {/* Modal de Confirmação de Saída Duplicada */}
+        <Modal
+          isOpen={isDuplicateConfirmOpen}
+          onClose={() => {
+            if (!isSaving) setIsDuplicateConfirmOpen(false);
+          }}
+          title="Confirmar Saída Repetida para o Veículo"
+          maxWidth="xl"
+        >
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <p className="text-xs sm:text-sm font-semibold text-amber-950 leading-relaxed">
+                {itemsDuplicateAlerts.length === 1
+                  ? `Esta peça já teve saída para a placa ${placaVeiculo.trim().toUpperCase()}. Deseja registrar mesmo assim?`
+                  : `As peças abaixo já tiveram saída para a placa ${placaVeiculo.trim().toUpperCase()}. Deseja registrar mesmo assim?`}
+              </p>
+            </div>
+
+            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-0.5">
+              {itemsDuplicateAlerts.map((alert) => (
+                <div
+                  key={alert.produtoId}
+                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded shrink-0">
+                        {alert.codigo}
+                      </span>
+                      <span className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
+                        {alert.descricao}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200">
+                        Saídas: {alert.totalSaido}
+                      </span>
+                      {alert.totalDevolvido > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                          Devolvido: {alert.totalDevolvido}
+                        </span>
+                      )}
+                      <span className="px-2 py-0.5 rounded bg-amber-200/80 text-amber-950 border border-amber-300">
+                        Em aberto: {alert.saldoEmAberto}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    {alert.saidasAnteriores.slice(0, 5).map((rec) => (
+                      <div
+                        key={rec.movId}
+                        className="text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
+                      >
+                        <span className="font-mono font-semibold text-slate-800">
+                          {formatDateTimeBR(rec.dataHora)}
+                        </span>
+                        <span className="font-semibold text-amber-900">
+                          Qtd saída: {rec.quantidade}
+                        </span>
+                        <span className="text-slate-700">{rec.quemRetirou}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setIsDuplicateConfirmOpen(false)}
+                disabled={isSaving}
+              >
+                Cancelar/Revisar
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                isLoading={isSaving}
+                onClick={() => {
+                  setIsDuplicateConfirmOpen(false);
+                  void executeSaveMovimentacao();
+                }}
+              >
+                Confirmar Saída
               </Button>
             </div>
           </div>
