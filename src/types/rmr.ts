@@ -46,10 +46,19 @@ export interface RmrLancamento {
   updatedAt?: string;
 }
 
+export interface RmrRecebimento {
+  id: string;
+  data: string; // YYYY-MM-DD
+  valor: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface RmrStoreData {
   cartoes: RmrTipoCartao[];
   orgaos: RmrOrgao[];
   tiposServicos: RmrTipoServico[];
   clientes: RmrCliente[];
   lancamentos: RmrLancamento[];
+  recebimentos: RmrRecebimento[];
 }

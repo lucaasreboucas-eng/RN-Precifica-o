@@ -4,6 +4,7 @@ import type {
   RmrTipoServico,
   RmrCliente,
   RmrLancamento,
+  RmrRecebimento,
   RmrStoreData,
 } from '../types/rmr';
 import { getSupabaseClient, RMR_DATA_PROFILE_ID } from '../lib/supabase';
@@ -14,6 +15,7 @@ export const EMPTY_RMR_DATA: RmrStoreData = {
   tiposServicos: [],
   clientes: [],
   lancamentos: [],
+  recebimentos: [],
 };
 
 export const sanitizeRmrData = (raw: any): RmrStoreData => {
@@ -87,7 +89,19 @@ export const sanitizeRmrData = (raw: any): RmrStoreData => {
         }))
     : [];
 
-  return { cartoes, orgaos, tiposServicos, clientes, lancamentos };
+  const recebimentos: RmrRecebimento[] = Array.isArray(raw?.recebimentos)
+    ? raw.recebimentos
+        .filter((item: any) => item && item.id && typeof item.data === 'string')
+        .map((item: any) => ({
+          id: String(item.id),
+          data: String(item.data).trim(),
+          valor: Number.isFinite(Number(item.valor)) ? Number(item.valor) : 0,
+          createdAt: item.createdAt || new Date().toISOString(),
+          updatedAt: item.updatedAt || undefined,
+        }))
+    : [];
+
+  return { cartoes, orgaos, tiposServicos, clientes, lancamentos, recebimentos };
 };
 
 export const fetchLatestRmrData = async (): Promise<RmrStoreData> => {

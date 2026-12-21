@@ -36,6 +36,7 @@ interface ServerStoreData {
     tiposServicos: any[];
     clientes: any[];
     lancamentos: any[];
+    recebimentos: any[];
   };
 }
 
@@ -85,6 +86,7 @@ const DEFAULT_STORE_DATA: ServerStoreData = {
     tiposServicos: [],
     clientes: [],
     lancamentos: [],
+    recebimentos: [],
   },
 };
 
@@ -153,6 +155,9 @@ function sanitizeStoreData(parsed: any): ServerStoreData {
       clientes: Array.isArray(parsed?.rmrData?.clientes) ? parsed.rmrData.clientes : [],
       lancamentos: Array.isArray(parsed?.rmrData?.lancamentos)
         ? parsed.rmrData.lancamentos
+        : [],
+      recebimentos: Array.isArray(parsed?.rmrData?.recebimentos)
+        ? parsed.rmrData.recebimentos
         : [],
     },
   };
@@ -1004,6 +1009,7 @@ Retorne apenas os itens reais da tabela de cotação (ignore linhas de cabeçalh
         tiposServicos: Array.isArray(raw.tiposServicos) ? raw.tiposServicos : [],
         clientes: Array.isArray(raw.clientes) ? raw.clientes : [],
         lancamentos: Array.isArray(raw.lancamentos) ? raw.lancamentos : [],
+        recebimentos: Array.isArray(raw.recebimentos) ? raw.recebimentos : [],
       };
       writeStore(store);
     }
@@ -1014,6 +1020,7 @@ Retorne apenas os itens reais da tabela de cotação (ignore linhas de cabeçalh
         tiposServicos: [],
         clientes: [],
         lancamentos: [],
+        recebimentos: [],
       },
     });
   };
@@ -1027,6 +1034,7 @@ Retorne apenas os itens reais da tabela de cotação (ignore linhas de cabeçalh
         tiposServicos: [],
         clientes: [],
         lancamentos: [],
+        recebimentos: [],
       },
     });
   });
