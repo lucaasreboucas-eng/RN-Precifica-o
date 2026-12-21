@@ -30,6 +30,13 @@ interface ServerStoreData {
     issPercent: number;
     antecipacaoPercent: number;
   };
+  rmrData?: {
+    cartoes: any[];
+    orgaos: any[];
+    tiposServicos: any[];
+    clientes: any[];
+    lancamentos: any[];
+  };
 }
 
 const DEFAULT_STORE_DATA: ServerStoreData = {
@@ -71,6 +78,13 @@ const DEFAULT_STORE_DATA: ServerStoreData = {
     comissaoVendedorPercent: 3,
     issPercent: 2,
     antecipacaoPercent: 1.5,
+  },
+  rmrData: {
+    cartoes: [],
+    orgaos: [],
+    tiposServicos: [],
+    clientes: [],
+    lancamentos: [],
   },
 };
 
@@ -130,6 +144,17 @@ function sanitizeStoreData(parsed: any): ServerStoreData {
       parsed?.defaultParams && typeof parsed.defaultParams === 'object'
         ? { ...DEFAULT_STORE_DATA.defaultParams, ...parsed.defaultParams }
         : { ...DEFAULT_STORE_DATA.defaultParams },
+    rmrData: {
+      cartoes: Array.isArray(parsed?.rmrData?.cartoes) ? parsed.rmrData.cartoes : [],
+      orgaos: Array.isArray(parsed?.rmrData?.orgaos) ? parsed.rmrData.orgaos : [],
+      tiposServicos: Array.isArray(parsed?.rmrData?.tiposServicos)
+        ? parsed.rmrData.tiposServicos
+        : [],
+      clientes: Array.isArray(parsed?.rmrData?.clientes) ? parsed.rmrData.clientes : [],
+      lancamentos: Array.isArray(parsed?.rmrData?.lancamentos)
+        ? parsed.rmrData.lancamentos
+        : [],
+    },
   };
 }
 
@@ -968,6 +993,45 @@ Retorne apenas os itens reais da tabela de cotação (ignore linhas de cabeçalh
   });
   app.put('/api/store/default-params', handleUpdateDefaultParams);
   app.post('/api/store/default-params', handleUpdateDefaultParams);
+
+  const handleUpdateRmrData = (req: express.Request, res: express.Response) => {
+    const store = readStore();
+    const raw = req.body?.rmrData;
+    if (raw && typeof raw === 'object') {
+      store.rmrData = {
+        cartoes: Array.isArray(raw.cartoes) ? raw.cartoes : [],
+        orgaos: Array.isArray(raw.orgaos) ? raw.orgaos : [],
+        tiposServicos: Array.isArray(raw.tiposServicos) ? raw.tiposServicos : [],
+        clientes: Array.isArray(raw.clientes) ? raw.clientes : [],
+        lancamentos: Array.isArray(raw.lancamentos) ? raw.lancamentos : [],
+      };
+      writeStore(store);
+    }
+    res.json({
+      rmrData: store.rmrData || {
+        cartoes: [],
+        orgaos: [],
+        tiposServicos: [],
+        clientes: [],
+        lancamentos: [],
+      },
+    });
+  };
+
+  app.get('/api/store/rmr', (_req, res) => {
+    const store = readStore();
+    res.json({
+      rmrData: store.rmrData || {
+        cartoes: [],
+        orgaos: [],
+        tiposServicos: [],
+        clientes: [],
+        lancamentos: [],
+      },
+    });
+  });
+  app.put('/api/store/rmr', handleUpdateRmrData);
+  app.post('/api/store/rmr', handleUpdateRmrData);
 
   app.post('/api/store/login', (req, res) => {
     const { email, password } = req.body || {};

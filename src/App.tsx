@@ -12,6 +12,9 @@ import { OrcamentosView } from './components/pricing/OrcamentosView';
 import { CadastroProdutosView } from './components/inventory/CadastroProdutosView';
 import { MovimentacoesView } from './components/inventory/MovimentacoesView';
 import { RelatoriosView } from './components/inventory/RelatoriosView';
+import { RmrCadastroView } from './components/rmr/RmrCadastroView';
+import { RmrLancamentosView } from './components/rmr/RmrLancamentosView';
+import { RmrPainelView } from './components/rmr/RmrPainelView';
 import { canUserAccessTab } from './utils/permissions';
 
 const AppContent: React.FC = () => {
@@ -77,6 +80,15 @@ const AppContent: React.FC = () => {
         hasAccess('gestao-estoque-movimentacoes') && <MovimentacoesView />}
       {activeTab === 'gestao-estoque-relatorios' && hasAccess('gestao-estoque-relatorios') && (
         <RelatoriosView />
+      )}
+      {activeTab === 'rmr-cadastro' && hasAccess('rmr-cadastro') && (
+        <RmrCadastroView />
+      )}
+      {activeTab === 'rmr-lancamentos' && hasAccess('rmr-lancamentos') && (
+        <RmrLancamentosView />
+      )}
+      {activeTab === 'rmr-painel' && hasAccess('rmr-painel') && (
+        <RmrPainelView />
       )}
       {activeTab === 'configuracoes-perfis' && hasAccess('configuracoes-perfis') && <PerfisView />}
       {activeTab === 'configuracoes-usuarios' && hasAccess('configuracoes-usuarios') && (

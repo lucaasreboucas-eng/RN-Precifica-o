@@ -55,6 +55,33 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar, activeTab }) =>
         </div>
       );
     }
+    if (activeTab === 'rmr-cadastro') {
+      return (
+        <div className="flex items-center gap-1.5 text-xs sm:text-sm">
+          <span className="text-slate-400">RMR</span>
+          <span className="text-slate-300">/</span>
+          <span className="text-slate-900 font-semibold">Cadastro</span>
+        </div>
+      );
+    }
+    if (activeTab === 'rmr-lancamentos') {
+      return (
+        <div className="flex items-center gap-1.5 text-xs sm:text-sm">
+          <span className="text-slate-400">RMR</span>
+          <span className="text-slate-300">/</span>
+          <span className="text-slate-900 font-semibold">Lançamentos</span>
+        </div>
+      );
+    }
+    if (activeTab === 'rmr-painel') {
+      return (
+        <div className="flex items-center gap-1.5 text-xs sm:text-sm">
+          <span className="text-slate-400">RMR</span>
+          <span className="text-slate-300">/</span>
+          <span className="text-slate-900 font-semibold">Painel</span>
+        </div>
+      );
+    }
     if (activeTab === 'configuracoes-perfis') {
       return (
         <div className="flex items-center gap-1.5 text-xs sm:text-sm">

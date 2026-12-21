@@ -3,6 +3,7 @@ import type { ProfileRole, ManagedUser, SidebarMainTab } from '../types/settings
 import {
   getSupabaseClient,
   DEFAULT_PARAMS_PROFILE_ID,
+  RMR_DATA_PROFILE_ID,
   clearLegacyLocalStorageData,
 } from '../lib/supabase';
 
@@ -47,6 +48,24 @@ export const SIDEBAR_STRUCTURE: SidebarMainTab[] = [
       {
         id: 'gestao-estoque-relatorios',
         name: 'Relatórios',
+      },
+    ],
+  },
+  {
+    id: 'rmr',
+    name: 'RMR',
+    subTabs: [
+      {
+        id: 'rmr-cadastro',
+        name: 'Cadastro',
+      },
+      {
+        id: 'rmr-lancamentos',
+        name: 'Lançamentos',
+      },
+      {
+        id: 'rmr-painel',
+        name: 'Painel',
       },
     ],
   },
@@ -172,6 +191,7 @@ export const ManagementProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 row &&
                 row.id &&
                 row.id !== DEFAULT_PARAMS_PROFILE_ID &&
+                row.id !== RMR_DATA_PROFILE_ID &&
                 row.id !== 'perfil-orcamentista'
             )
             .map(mapProfileRow);

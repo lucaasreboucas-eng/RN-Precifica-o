@@ -9,6 +9,9 @@ import {
   Shield,
   Users,
   ArrowRight,
+  ClipboardList,
+  Receipt,
+  LayoutDashboard,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useManagement } from '../../context/ManagementContext';
@@ -29,6 +32,12 @@ const getSubTabIcon = (tabId: string) => {
       return <ArrowLeftRight className="w-4 h-4 text-amber-600 shrink-0" />;
     case 'gestao-estoque-relatorios':
       return <BarChart3 className="w-4 h-4 text-amber-600 shrink-0" />;
+    case 'rmr-cadastro':
+      return <ClipboardList className="w-4 h-4 text-amber-600 shrink-0" />;
+    case 'rmr-lancamentos':
+      return <Receipt className="w-4 h-4 text-amber-600 shrink-0" />;
+    case 'rmr-painel':
+      return <LayoutDashboard className="w-4 h-4 text-amber-600 shrink-0" />;
     case 'configuracoes-perfis':
       return <Shield className="w-4 h-4 text-amber-600 shrink-0" />;
     case 'configuracoes-usuarios':
@@ -44,6 +53,8 @@ const getMainTabIcon = (tabId: string) => {
       return <BadgeDollarSign className="w-4 h-4 text-slate-500 shrink-0" />;
     case 'gestao-estoque':
       return <Package className="w-4 h-4 text-slate-500 shrink-0" />;
+    case 'rmr':
+      return <ClipboardList className="w-4 h-4 text-slate-500 shrink-0" />;
     case 'configuracoes':
       return <Settings className="w-4 h-4 text-slate-500 shrink-0" />;
     default:
@@ -65,7 +76,9 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({ onSelectTab }) => {
       ? 'grid-cols-1'
       : authorizedSidebar.length === 2
       ? 'grid-cols-1 md:grid-cols-2'
-      : 'grid-cols-1 md:grid-cols-3';
+      : authorizedSidebar.length === 3
+      ? 'grid-cols-1 md:grid-cols-3'
+      : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4';
 
   return (
     <div className="min-h-[calc(100vh-9rem)] flex flex-col justify-center py-6 text-left">

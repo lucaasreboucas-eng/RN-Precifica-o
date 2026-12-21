@@ -18,6 +18,7 @@ let supabaseAnonKey = (
 ).trim();
 
 export const DEFAULT_PARAMS_PROFILE_ID = '__app_default_params__';
+export const RMR_DATA_PROFILE_ID = '__app_rmr_data__';
 
 const LEGACY_LOCAL_KEYS = [
   'rn_precificacao_auth_session_v1',

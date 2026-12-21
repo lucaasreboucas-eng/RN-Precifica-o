@@ -13,6 +13,9 @@ import {
   Trash2,
   Check,
   X,
+  ClipboardList,
+  Receipt,
+  LayoutDashboard,
 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
@@ -37,6 +40,14 @@ const getTabIcon = (tabId: string) => {
       return <ArrowLeftRight className="w-3.5 h-3.5" />;
     case 'gestao-estoque-relatorios':
       return <BarChart3 className="w-3.5 h-3.5" />;
+    case 'rmr':
+      return <ClipboardList className="w-4 h-4 text-amber-600" />;
+    case 'rmr-cadastro':
+      return <ClipboardList className="w-3.5 h-3.5" />;
+    case 'rmr-lancamentos':
+      return <Receipt className="w-3.5 h-3.5" />;
+    case 'rmr-painel':
+      return <LayoutDashboard className="w-3.5 h-3.5" />;
     case 'configuracoes':
       return <Settings className="w-4 h-4 text-slate-600" />;
     case 'configuracoes-perfis':

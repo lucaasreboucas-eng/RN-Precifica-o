@@ -13,6 +13,9 @@ import {
   Package,
   ArrowLeftRight,
   BarChart3,
+  ClipboardList,
+  Receipt,
+  LayoutDashboard,
 } from 'lucide-react';
 import { Logo } from '../brand/Logo';
 import { useAuth } from '../../context/AuthContext';
@@ -42,6 +45,14 @@ const getTabIcon = (tabId: string) => {
       return <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />;
     case 'gestao-estoque-relatorios':
       return <BarChart3 className="w-3.5 h-3.5 shrink-0" />;
+    case 'rmr':
+      return <ClipboardList className="w-4 h-4 shrink-0" />;
+    case 'rmr-cadastro':
+      return <ClipboardList className="w-3.5 h-3.5 shrink-0" />;
+    case 'rmr-lancamentos':
+      return <Receipt className="w-3.5 h-3.5 shrink-0" />;
+    case 'rmr-painel':
+      return <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />;
     case 'configuracoes':
       return <Settings className="w-4 h-4 shrink-0" />;
     case 'configuracoes-perfis':
@@ -75,6 +86,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     configuracoes: false,
     'gestao-precos': false,
     'gestao-estoque': false,
+    rmr: false,
   });
 
   const toggleOpen = (tabId: string) => {
