@@ -274,11 +274,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signIn = useCallback(
     async ({ email, password }: LoginCredentials): Promise<{ success: boolean; error?: string }> => {
-      setIsLoading(true);
       const cleanEmail = email.trim().toLowerCase();
 
       if (!cleanEmail || !password) {
-        setIsLoading(false);
         return {
           success: false,
           error: 'Informe seu e-mail e senha para entrar.',
@@ -296,7 +294,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           try {
             account = await fetchManagedAccountFromSupabase(client, cleanEmail);
           } catch (queryErr: any) {
-            setIsLoading(false);
             return {
               success: false,
               error:
@@ -306,7 +303,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           if (account.found) {
             if (account.blocked) {
-              setIsLoading(false);
               return {
                 success: false,
                 error: 'Este usuário está bloqueado. Contate o administrador.',
@@ -322,7 +318,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(account.user));
               setUser(account.user);
               setSessionToken('managed-user-session');
-              setIsLoading(false);
               return { success: true };
             }
 
@@ -335,11 +330,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(account.user));
               setUser(account.user);
               setSessionToken(authData.session?.access_token || 'managed-user-session');
-              setIsLoading(false);
               return { success: true };
             }
 
-            setIsLoading(false);
             return {
               success: false,
               error: 'E-mail ou senha incorretos.',
@@ -386,7 +379,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(masterAdminUser));
             setUser(masterAdminUser);
             setSessionToken('master-admin-session');
-            setIsLoading(false);
             return { success: true };
           }
 
@@ -397,7 +389,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
 
           if (error) {
-            setIsLoading(false);
             let errorMessage = 'E-mail ou senha incorretos.';
             if (error.message.includes('Invalid login credentials')) {
               errorMessage = 'E-mail ou senha incorretos.';
@@ -426,11 +417,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(supabaseUserProfile));
             setUser(supabaseUserProfile);
             setSessionToken(data.session?.access_token || 'active-session');
-            setIsLoading(false);
             return { success: true };
           }
 
-          setIsLoading(false);
           return {
             success: false,
             error: 'E-mail ou senha incorretos.',
@@ -451,7 +440,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(masterAdminUser));
           setUser(masterAdminUser);
           setSessionToken('master-admin-session');
-          setIsLoading(false);
           return { success: true };
         }
 
@@ -466,25 +454,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(loginData.user));
             setUser(loginData.user);
             setSessionToken('server-store-session');
-            setIsLoading(false);
             return { success: true };
           }
         } else if (loginRes.status === 403) {
           const errData = await loginRes.json().catch(() => ({}));
-          setIsLoading(false);
           return {
             success: false,
             error: errData?.error || 'Este usuário está bloqueado. Contate o administrador.',
           };
         }
 
-        setIsLoading(false);
         return {
           success: false,
           error: 'E-mail ou senha incorretos.',
         };
       } catch (err: any) {
-        setIsLoading(false);
         return {
           success: false,
           error: err?.message || 'Ocorreu um erro inesperado ao conectar ao servidor.',
